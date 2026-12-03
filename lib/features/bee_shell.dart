@@ -1,3 +1,11 @@
+import '../widgets/advisor_bee.dart';
+import 'operations/api.dart' as ops;
+import 'operations/application.dart';
+import 'operations/management.dart';
+import 'operations/maps.dart';
+import 'reviews/customer_reviews.dart';
+import '../widgets/bee_footer.dart';
+import 'operations/order_progress.dart';
 import 'package:flutter/material.dart';
 import 'booking/order_buttons.dart';
 import '../data/order_actions.dart';
@@ -14,7 +22,13 @@ import '../widgets/bee_backdrop.dart';
 import 'auth/logout_button.dart';
 
 class BeeShell extends StatefulWidget {
-  const BeeShell({super.key, required this.store, this.onBookingRequested});
+  const BeeShell({
+    super.key,
+    required this.store,
+    this.onBookingRequested,
+    this.request = ops.operations,
+  });
+  final ops.OperationRequest request;
   final BeeStore store;
   final ValueChanged<Map<String, dynamic>>? onBookingRequested;
   @override
@@ -23,7 +37,7 @@ class BeeShell extends StatefulWidget {
 
 class _BeeShellState extends State<BeeShell> {
   final scaffoldKey = GlobalKey<ScaffoldState>();
-  final pageScroll = ScrollController();
+  final pageScroll = ScrollController(keepScrollOffset: false);
   final searchController = TextEditingController();
   BeeStore get s => widget.store;
   String page = 'home', search = '', orderFilter = 'Tất cả';
@@ -63,6 +77,15 @@ class _BeeShellState extends State<BeeShell> {
     });
   }
 
+  void scrollToTop() {
+    if (!pageScroll.hasClients) return;
+    if (MediaQuery.disableAnimationsOf(context) || MediaQuery.accessibleNavigationOf(context)) {
+      pageScroll.jumpTo(0);
+    } else {
+      pageScroll.animateTo(0, duration: const Duration(milliseconds: 320), curve: Curves.easeOut);
+    }
+  }
+
   void toast(String t) {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -94,6 +117,7 @@ class _BeeShellState extends State<BeeShell> {
 
   List<(String, String, IconData)> get nav => [
         ('home', 'Trang chủ', Icons.home_outlined),
+        ('map', 'Bản đồ người giúp việc', Icons.map_outlined),
         ...(s.admin
             ? [
                 ('dashboard', 'Tổng quan', Icons.dashboard_outlined),
@@ -117,6 +141,7 @@ class _BeeShellState extends State<BeeShell> {
                 ? [
                     ('profile', 'Hồ sơ của tôi', Icons.person_outline),
                     ('orders', 'Công việc của tôi', Icons.work_outline),
+                    ('myStats','Thống kê của tôi',Icons.insights_outlined),
                     (
                       'notifications',
                       'Thông báo',
@@ -192,11 +217,12 @@ class _BeeShellState extends State<BeeShell> {
                     for (final n in items)
                       NavigationDestination(icon: Icon(n.$3), label: n.$2)
                   ]),
-        body: Column(children: [
+        body: AdvisorBee(services: () => s.rows('services'), onService: details, child: Column(children: [
           BeeHeader(
               home: () => go('home'),
               account: () => go('profile'),
               alerts: () => go('notifications'),
+              map: () => go('map'),
               unread: notifications,
               menu: wide ? null : () => scaffoldKey.currentState?.openDrawer()),
           Expanded(
@@ -218,23 +244,32 @@ class _BeeShellState extends State<BeeShell> {
                                     : () => task(s.reload,
                                         success: 'Đã tải lại dữ liệu'),
                                 child: const Text('Thử lại')))),
-                  Expanded(
-                      child: SingleChildScrollView(
-                          controller: pageScroll,
-                          padding: EdgeInsets.fromLTRB(wide ? 28 : 14,
-                              wide ? 24 : 14, wide ? 28 : 14, 28),
-                          child: Align(
-                              alignment: Alignment.topCenter,
-                              child: ConstrainedBox(
-                                  constraints:
-                                      const BoxConstraints(maxWidth: 1180),
-                                  child: KeyedSubtree(
-                                      key: ValueKey(page),
-                                      child:
-                                          page == 'home' || page == 'services'
-                                              ? content()
-                                              : ReadingSurface(
-                                                  child: content())))))),
+                  Expanded(child: LayoutBuilder(builder: (context, box) => SingleChildScrollView(
+                    controller: pageScroll,
+                    child: KeyedSubtree(
+                      key: ValueKey(page),
+                      child: page == 'home' ? homePage(box.maxHeight) : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ConstrainedBox(
+                            constraints: BoxConstraints(minHeight: box.maxHeight),
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(wide ? 28 : 14, wide ? 24 : 14, wide ? 28 : 14, 28),
+                              child: Align(alignment: Alignment.topCenter, child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 1180),
+                                child: page == 'services' ? content() : ReadingSurface(child: content()),
+                              )),
+                            ),
+                          ),
+                          BeeFooter(
+                            home: () => go('home'),
+                            toTop: scrollToTop,
+                            services: nav.any((n) => n.$1 == 'services') ? () => go('services') : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ))),
                 ])),
             if (wide)
               Positioned(
@@ -274,7 +309,7 @@ class _BeeShellState extends State<BeeShell> {
                                 if (expanded) Expanded(child: sidebar()),
                               ])))),
           ])),
-        ]));
+        ])));
   }
 
   Widget sidebar() => ColoredBox(
@@ -333,20 +368,30 @@ class _BeeShellState extends State<BeeShell> {
             ])),
       ])));
 
+  Widget homePage(double viewportHeight) => HomePage(
+        viewportHeight: viewportHeight,
+        services: s.rows('services'),
+        showAdvisor: false,
+        onService: details,
+        onExplore: s.role == 'worker' ? null : () => go('services'),
+        actionLabel: s.admin
+            ? 'Tổng quan vận hành'
+            : s.role == 'worker'
+                ? 'Công việc của tôi'
+                : 'Đơn của tôi',
+        onAction: () => go(s.admin ? 'dashboard' : 'orders'),
+      );
+
   Widget content() => switch (page) {
-        'home' => HomePage(
-            services: s.rows('services'),
-            onService: details,
-            onExplore: s.role == 'worker' ? null : () => go('services'),
-            actionLabel: s.admin
-                ? 'Tổng quan vận hành'
-                : s.role == 'worker'
-                    ? 'Công việc của tôi'
-                    : 'Đơn của tôi',
-            onAction: () => go(s.admin ? 'dashboard' : 'orders')),
+        'map' => WorkerDirectory(showMap: true, request: widget.request),
+        'myStats' => OperationsPanel(store: s, view: 'myStats', request: widget.request),
         'addresses' => addresses(),
         'profile' => profile(),
-        'workers' => workers(),
+        'workers' => !s.live
+            ? workers()
+            : s.admin
+                ? OperationsPanel(store: s, view: 'staff', request: widget.request)
+                : WorkerDirectory(request: widget.request),
         'orders' => orders(),
         'reviews' => reviews(),
         'notifications' => notifications(),
@@ -605,6 +650,7 @@ class _BeeShellState extends State<BeeShell> {
     Future<void> Function(Map<String, String>) save, {
     Set<String> optional = const {},
     Set<String> numbers = const {},
+    Widget Function(BuildContext, StateSetter)? extra,
   }) {
     final key = GlobalKey<FormState>();
     final values = {...initial};
@@ -685,6 +731,7 @@ class _BeeShellState extends State<BeeShell> {
                           ),
                         ),
                       ),
+                      if(extra!=null) extra(c,set),
                     ],
                   ),
                 ),
@@ -830,6 +877,8 @@ class _BeeShellState extends State<BeeShell> {
       'default': false,
     };
     final row = a;
+    var pin=latLng(row['point']);
+    var pickedAgain = false;
     form(
       'Địa chỉ của bạn',
       {
@@ -844,8 +893,20 @@ class _BeeShellState extends State<BeeShell> {
         'area': 'Khu vực',
         'note': 'Hướng dẫn tìm nhà',
       },
-      (v) => s.saveAddress({...row, ...v}),
-      optional: {'note'},
+      (v) async {
+        final detail=v['detail']!.trim();
+        final changedLocation = detail != row['detail'] || v['area']!.trim() != row['area'];
+        final location = pickedAgain || !changedLocation ? pin : null;
+        if(detail.length<5 && location==null) throw StateError('Nhập địa chỉ chi tiết hoặc chọn vị trí trên bản đồ.');
+        final updated = {...row, ...v}..remove('point');
+        await s.saveAddress({...updated, if(location!=null)'point':coordinates(location),
+          'detail': detail.length>=5?detail:'Vị trí ghim ${location!.latitude.toStringAsFixed(5)}, ${location.longitude.toStringAsFixed(5)}'});
+      },
+      extra:(c,set)=>OutlinedButton.icon(icon:const Icon(Icons.location_on_outlined),
+        label:Text(pin==null?'Chọn trên bản đồ':'Đã ghim địa chỉ · chỉnh sửa'),onPressed:()async{
+          final p=await choosePoint(c,pin);if(c.mounted && p!=null)set(() {pin=p; pickedAgain=true;});
+        }),
+      optional: {'note','detail'},
     );
   }
 
@@ -855,8 +916,12 @@ class _BeeShellState extends State<BeeShell> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (s.role == 'worker' && s.live) ...[
+          WorkerApplication(store: s, request: widget.request),
+          const SizedBox(height: 24),
+        ],
         heading(
-          'Hồ sơ của tôi',
+          s.role == 'worker' && s.live ? 'Tài khoản cá nhân' : 'Hồ sơ của tôi',
           'Cập nhật thông tin liên hệ và ảnh đại diện.',
         ),
         grid([
@@ -917,7 +982,8 @@ class _BeeShellState extends State<BeeShell> {
         ], width: 400),
         const SizedBox(height: 18),
         AccountPreferences(store: s),
-        if (s.role == 'worker') ...[
+
+        if (s.role == 'worker' && !s.live) ...[
           const SizedBox(height: 24),
           Panel(
             child: Column(
@@ -1105,6 +1171,7 @@ class _BeeShellState extends State<BeeShell> {
   Widget orders() {
     final own = [
       ...s.rows('orders'),
+      if(s.role=='worker') ...s.rows('invitations').where((o)=>s.find('orders',o['id'])==null && s.find('job_offers',o['id'])==null).map((o)=>{...o,'invited':true}),
       if (s.role == 'worker')
         ...s.rows('job_offers').where((o) => s.find('orders', o['id']) == null)
     ]
@@ -1155,7 +1222,10 @@ class _BeeShellState extends State<BeeShell> {
               'Tất cả',
               'pending',
               'accepted',
+              'enroute',
+              'arrived',
               'working',
+              'awaitingPayment',
               'completed',
               'cancelled'
             ])
@@ -1238,11 +1308,11 @@ class _BeeShellState extends State<BeeShell> {
                                 icon: const Icon(Icons.article_outlined,
                                     size: 17),
                                 label: const Text('Chi tiết')),
-                            OrderButtons(store: s, order: o),
+                            if(o['inAppVersion']!=2 && !(s.live && s.role=='worker' && o['status']=='pending')) OrderButtons(store: s, order: o),
                             if (s.live &&
                                 s.admin &&
                                 o['status'] == 'pending' &&
-                                o['inAppVersion'] != 1)
+                                o['inAppVersion'] != 1 && o['inAppVersion'] != 2)
                               TextButton(
                                   onPressed: busy
                                       ? null
@@ -1258,6 +1328,8 @@ class _BeeShellState extends State<BeeShell> {
                                   onPressed: () => reviewDialog(o),
                                   child: const Text('Đánh giá')),
                           ]),
+                      if(o['inAppVersion']==2 || (s.live && s.role=='worker' && o['status']=='pending'))
+                        OrderProgress(key:ValueKey('progress-${o['id']}'),store:s,order:o),
                     ]))),
     ]);
   }
@@ -1294,7 +1366,7 @@ class _BeeShellState extends State<BeeShell> {
         if (o['total'] is num)
           InfoLine(Icons.payments_outlined, 'Giá đã chốt', money(o['total'])),
         if (s.find('payments', o['id']) case final payment?)
-          InfoLine(Icons.request_quote_outlined, 'Phiếu thu tiền mặt',
+          InfoLine(Icons.request_quote_outlined, payment['method']=='bank'?'Phiếu thu chuyển khoản':'Phiếu thu tiền mặt',
               "${payment['orderId']} · ${money(payment['amount'])}"),
         if (o['paymentStatus'] != null)
           InfoLine(Icons.receipt_outlined, 'Thanh toán',
@@ -1312,70 +1384,17 @@ class _BeeShellState extends State<BeeShell> {
   }
 
   Widget reviews() {
-    final done = s
-        .rows('orders')
-        .where((o) => o['customerId'] == s.uid && o['status'] == 'completed')
-        .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        heading(
-          'Trải nghiệm của bạn',
-          'Mỗi nhận xét giúp BeeHome chăm nhà tốt hơn.',
-        ),
-        if (done.isEmpty)
-          const EmptyView(
-            'Chưa có đơn để đánh giá',
-            'Bạn có thể đánh giá sau khi công việc hoàn thành.',
-          )
-        else
-          ...done.map((o) {
-            final r = s.find('reviews', o['id']);
-            return Padding(
-              key: ValueKey(o['id']),
-              padding: const EdgeInsets.only(bottom: 16),
-              child: Panel(
-                reveal: true,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      o['serviceName'],
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    Text(
-                      '${o['id']} · ${o['workerName']}',
-                      style: const TextStyle(color: muted),
-                    ),
-                    const SizedBox(height: 15),
-                    if (r == null)
-                      FilledButton(
-                        onPressed: () => reviewDialog(o),
-                        child: const Text('Chia sẻ đánh giá'),
-                      )
-                    else ...[
-                      Text(
-                        '★' * (r['stars'] as num).toInt(),
-                        style: const TextStyle(
-                          color: Color(0xFFAA7600),
-                          fontSize: 25,
-                        ),
-                      ),
-                      Text(r['comment']),
-                      const SizedBox(height: 8),
-                      const Tag('Đã đánh giá'),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          }),
-      ],
-    );
+    final orders = s.rows('orders').where((o) =>
+        o['customerId'] == s.uid && o['status'] == 'completed').toList();
+    return CustomerReviews(orders: orders, reviews: {
+      for (final r in s.rows('reviews').where((r) => r['customerId'] == s.uid))
+        (r['orderId'] ?? r['id']).toString(): r
+    }, write: reviewDialog);
   }
 
   void reviewDialog(RecordData o) {
     int stars = 0;
+    bool publish=false;
     String? err;
     bool sending = false;
     String comment = '';
@@ -1385,20 +1404,20 @@ class _BeeShellState extends State<BeeShell> {
       builder: (c) => StatefulBuilder(
         builder: (c, set) => AlertDialog(
           scrollable: true,
-          title: Text('Đánh giá ${o['workerName']}'),
+          title: Text('${o['workerName'] ?? ''}'.trim().isEmpty ? 'Đánh giá buổi làm' : 'Đánh giá ${o['workerName']}'),
           content: SizedBox(
             width: 430,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('${o['serviceName']} · ${o['id']}'),
+                Text([o['serviceName'], if (reviewOrderLabel(o).isNotEmpty) reviewOrderLabel(o)].join(' · ')),
                 const SizedBox(height: 18),
                 Wrap(
                   children: List.generate(
                     5,
                     (i) => IconButton(
                       tooltip: '${i + 1} sao',
-                      onPressed: () => set(() => stars = i + 1),
+                      onPressed: sending ? null : () => set(() {stars = i + 1; err = null;}),
                       icon: Icon(
                         i < stars ? Icons.star : Icons.star_border,
                         color: const Color(0xFFAA7600),
@@ -1407,15 +1426,20 @@ class _BeeShellState extends State<BeeShell> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 18),
+                Text(['Chọn số sao', 'Rất không hài lòng', 'Chưa hài lòng', 'Tạm ổn', 'Hài lòng', 'Rất hài lòng'][stars],
+                    style: const TextStyle(color: forest, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 16),
                 TextField(
+                  enabled: !sending,
                   onChanged: (v) => comment = v,
                   maxLines: 4,
                   maxLength: 1000,
                   decoration: const InputDecoration(
-                    hintText: 'Điều gì làm bạn hài lòng?',
+                    labelText: 'Nhận xét (tùy chọn)',
+                    hintText: 'Bạn hài lòng hoặc muốn cải thiện điều gì?',
                   ),
                 ),
+                if(s.live) CheckboxListTile(title:const Text('Chia sẻ sao và nhận xét ẩn danh trên hồ sơ người giúp việc'),value:publish,onChanged:sending?null:(v)=>set(()=>publish=v==true)),
                 if (err != null)
                   Text(err!, style: const TextStyle(color: Colors.red)),
               ],
@@ -1436,7 +1460,9 @@ class _BeeShellState extends State<BeeShell> {
                       }
                       set(() => sending = true);
                       try {
-                        await s.review(o['id'], stars, comment);
+                        if(s.live) {
+                          await widget.request('review',{'id':o['id'],'stars':stars,'comment':comment,'publish':publish});
+                        } else { await s.review(o['id'], stars, comment); }
                         if (c.mounted) {
                           Navigator.pop(c);
                           toast('Cảm ơn bạn đã chia sẻ trải nghiệm!');
@@ -1483,6 +1509,7 @@ class _BeeShellState extends State<BeeShell> {
             label: const Text('Đánh dấu tất cả đã đọc'),
           ),
         ),
+        if(s.admin && s.live) ComposeNotice(store:s),
         Wrap(
           spacing: 10,
           children: [
@@ -1559,6 +1586,14 @@ class _BeeShellState extends State<BeeShell> {
       return const EmptyView(
         'Không có quyền',
         'Trang này dành cho quản trị viên.',
+      );
+    }
+    if (s.live) {
+      return OperationsPanel(
+        store: s, view: 'stats', request: widget.request,
+        onStaff: () => go('workers'),
+        onOrders: () => go('orders'),
+        onServices: () => go('manage_services'),
       );
     }
     final all = s.rows('orders');

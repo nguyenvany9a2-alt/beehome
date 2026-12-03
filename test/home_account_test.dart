@@ -49,8 +49,11 @@ void main() {
     final logo = find.byTooltip('Về trang chủ');
     expect(t.getCenter(logo).dx, 720);
     final origin = t.getCenter(logo);
-    await t.drag(find.text('Dịch vụ đang mở'), const Offset(0, -400));
+    final intro = find.text('DỊCH VỤ GIÚP VIỆC TẠI NHÀ');
+    final position = Scrollable.of(t.element(intro)).position;
+    await t.drag(intro, const Offset(0, -400));
     await t.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
     expect(t.getCenter(logo), origin);
     await tap(t, find.byTooltip('Thu gọn thanh công cụ'));
     final label = find.widgetWithText(ListTile, 'Địa chỉ của tôi');

@@ -1,1 +1,18 @@
-{"name":"beehome-functions","private":true,"main":"index.js","engines":{"node":"22"},"dependencies":{"firebase-admin":"^13.0.0","firebase-functions":"^6.0.0"},"scripts":{"check":"node --check index.js"}}
+{
+  "name": "beehome-functions",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0",
+    "qrcode-terminal": "0.12.0"
+  },
+  "scripts": {
+    "check": "node --check index.js",
+    "operations": "node operations/server.cjs",
+    "test:ops": "node --test test/operations.test.cjs"
+  }
+}

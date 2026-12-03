@@ -1,12 +1,11 @@
 import 'dart:convert';
-import 'dart:ui' as ui;
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../data/bee_store.dart';
 import '../../data/safe_writes.dart';
 import '../../widgets/common.dart';
 import 'pick_native.dart' if (dart.library.js_interop) 'pick_web.dart';
+import 'prepare_photo.dart';
 
 const defaultLook = {
   'scene': 'auto',
@@ -18,43 +17,8 @@ const defaultLook = {
 Future<String?> chooseAvatar() async {
   final bytes = await pickPhoto();
   if (bytes == null) return null;
-  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-  ui.ImageDescriptor? image;
-  ui.Codec? codec;
-  ui.Image? original, thumbnail;
-  ui.Picture? picture;
-  try {
-    image = await ui.ImageDescriptor.encoded(buffer);
-    if (image.width * image.height > 40000000) {
-      throw StateError('Hãy chọn ảnh dưới 40 megapixel.');
-    }
-    final ratio = math.min(1.0, 384 / math.max(image.width, image.height));
-    codec = await image.instantiateCodec(
-        targetWidth: math.max(1, (image.width * ratio).round()),
-        targetHeight: math.max(1, (image.height * ratio).round()));
-    original = (await codec.getNextFrame()).image;
-    final side = math.min(original.width, original.height).toDouble();
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    canvas.drawImageRect(
-        original,
-        Rect.fromLTWH((original.width - side) / 2, (original.height - side) / 2,
-            side, side),
-        const Rect.fromLTWH(0, 0, 112, 112),
-        Paint()..filterQuality = FilterQuality.medium);
-    picture = recorder.endRecording();
-    thumbnail = await picture.toImage(112, 112);
-    final png = await thumbnail.toByteData(format: ui.ImageByteFormat.png);
-    if (png == null) throw StateError('Không đọc được ảnh.');
-    return 'data:image/png;base64,${base64Encode(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes))}';
-  } finally {
-    thumbnail?.dispose();
-    picture?.dispose();
-    original?.dispose();
-    codec?.dispose();
-    image?.dispose();
-    buffer.dispose();
-  }
+  final png = await preparePickedPhoto(bytes, avatar: true);
+  return 'data:image/png;base64,${base64Encode(png)}';
 }
 
 class AccountAvatar extends StatelessWidget {

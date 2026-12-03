@@ -10,10 +10,11 @@ class BeeHeader extends StatelessWidget {
       required this.account,
       required this.alerts,
       this.menu,
+      this.map,
       this.unread = 0,
       this.signedIn = true});
   final VoidCallback home, account, alerts;
-  final VoidCallback? menu;
+  final VoidCallback? menu,map;
   final int unread;
   final bool signedIn;
 
@@ -38,6 +39,7 @@ class BeeHeader extends StatelessWidget {
                                     color: Colors.white,
                                     onPressed: menu,
                                     icon: const Icon(Icons.menu_rounded))),
+                          if(map!=null) Positioned(left:menu==null?4:43, child:IconButton(tooltip:'Bản đồ người giúp việc',color:Colors.white,onPressed:map,icon:const Icon(Icons.map_outlined))),
                           Positioned.fill(
                               left: narrow ? 86 : 104,
                               right: narrow ? 86 : 104,

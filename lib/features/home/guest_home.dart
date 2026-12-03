@@ -1,3 +1,4 @@
+import '../../widgets/advisor_bee.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import '../../data/bee_store.dart';
@@ -14,7 +15,7 @@ class GuestHome extends StatefulWidget {
 }
 
 class _GuestHomeState extends State<GuestHome> {
-  final scroll = ScrollController();
+  final scroll = ScrollController(keepScrollOffset: false);
   Stream<List<RecordData>> query() =>
       widget.catalog ??
       FirebaseFirestore.instance
@@ -65,35 +66,42 @@ class _GuestHomeState extends State<GuestHome> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-          body: Column(children: [
-        BeeHeader(
-            signedIn: false,
-            home: () {
-              if (scroll.hasClients) scroll.jumpTo(0);
-            },
-            account: widget.login,
-            alerts: widget.login),
-        Expanded(
-            child: SingleChildScrollView(
-                controller: scroll,
-                padding: const EdgeInsets.all(16),
-                child: Center(
-                    child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1200),
-                        child: StreamBuilder<List<RecordData>>(
-                            stream: stream,
-                            builder: (ctx, snap) => HomePage(
-                                services: snap.data ?? const [],
-                                onService: details,
-                                onAction: widget.login,
-                                actionLabel: 'Đăng nhập',
-                                loading: !snap.hasData && !snap.hasError,
-                                error: snap.hasError
-                                    ? 'Kiểm tra kết nối để xem dịch vụ đang nhận lịch.'
-                                    : null,
-                                retry: () {
-                                  setState(() => stream = query());
-                                })))))),
-      ]));
+  Widget build(BuildContext context) => StreamBuilder<List<RecordData>>(
+        stream: stream,
+        builder: (c, snap) => Scaffold(
+          body: AdvisorBee(
+            services: () => snap.data ?? const [],
+            onService: details,
+            child: Column(children: [
+              BeeHeader(
+                signedIn: false,
+                home: () {
+                  if (scroll.hasClients) scroll.jumpTo(0);
+                },
+                account: widget.login,
+                alerts: widget.login,
+                map: widget.login,
+              ),
+              Expanded(
+                  child: LayoutBuilder(
+                      builder: (_, viewport) => SingleChildScrollView(
+                            controller: scroll,
+                            child: HomePage(
+                              viewportHeight: viewport.maxHeight,
+                              services: snap.data ?? const [],
+                              onService: details,
+                              onAction: widget.login,
+                              actionLabel: 'Đăng nhập',
+                              showAdvisor: false,
+                              loading: !snap.hasData && !snap.hasError,
+                              error: snap.hasError
+                                  ? 'Kiểm tra kết nối để xem dịch vụ đang nhận lịch.'
+                                  : null,
+                              retry: () => setState(() => stream = query()),
+                            ),
+                          ))),
+            ]),
+          ),
+        ),
+      );
 }

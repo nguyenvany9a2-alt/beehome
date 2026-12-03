@@ -1,3 +1,4 @@
+import '../operations/checkout.dart';
 import 'package:flutter/material.dart';
 
 import '../../data/bee_store.dart';
@@ -54,6 +55,14 @@ Future<void> startBooking(BeeStore store, Map<String, dynamic> draft) async {
   final hours = draft['duration'] as int;
   final total = (service['price'] as num) * (byHour ? hours : 1);
 
+  if (store.live) {
+    String two(int n)=>n.toString().padLeft(2,'0');
+    final booked=await showDialog<String>(context:context,barrierDismissible:false,builder:(_)=>BookingOptions(
+      store:store,service:service,address:address,date:'${day.year}-${two(day.month)}-${two(day.day)}',
+      time:'${two(time.hour)}:${two(time.minute)}',hours:hours,total:total));
+    if(booked!=null && context.mounted) _toast(context,'Đặt thành công đơn $booked. Xem trong Đơn của tôi.');
+    return;
+  }
   final ok = await showDialog<bool>(
     context: context,
     builder: (c) => AlertDialog(
