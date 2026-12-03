@@ -18,7 +18,7 @@ service cloud.firestore {
     function active() { return signed() && get(user(request.auth.uid)).data.status == 'active'; }
     function admin() { return active() && request.auth.token.get('role','') == 'admin'; }
     function role(r) { return active() && get(user(request.auth.uid)).data.role == r; }
-    function approved() { return role('worker') && get(worker(request.auth.uid)).data.approval == 'approved'; }
+    function approved() { return role('worker') && get(worker(request.auth.uid)).data.approval == 'approved' && get(worker(request.auth.uid)).data.get('version',0)==2; }
     function text(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
     function changed(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
     function party(d) { return active() && (d.customerId == request.auth.uid || d.workerId == request.auth.uid); }
@@ -43,7 +43,7 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['name','email','phone','role','status','avatarUrl','createdAt'])
         && request.resource.data.email == request.auth.token.email && request.resource.data.avatarUrl == ''
         && request.resource.data.status == 'active' && request.resource.data.role in ['customer','worker']
-        && (request.resource.data.role != 'worker' || getAfter(worker(uid)).data.approval == 'pending');
+        && (request.resource.data.role != 'worker' || getAfter(worker(uid)).data.approval == 'draft');
       allow update: if (self(uid) && active() && changed(['name','phone','avatarUrl','appearance'])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name','phone']) || profile(request.resource.data))
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['appearance']) || appearance(request.resource.data.appearance))
@@ -65,20 +65,19 @@ service cloud.firestore {
       allow read: if (active() && (resource.data.approval=='approved' || self(uid))) || admin();
       allow create: if self(uid) && getAfter(user(uid)).data.role=='worker' && getAfter(user(uid)).data.status=='active'
         && request.resource.data.keys().hasOnly(['name','skills','area','experience','bio','approval','reason','rating','reviewCount'])
-        && request.resource.data.approval=='pending' && request.resource.data.reason==''
+        && request.resource.data.approval=='draft' && request.resource.data.reason==''
         && request.resource.data.get('rating',0)==0 && request.resource.data.get('reviewCount',0)==0;
-      allow update: if (self(uid) && role('worker') && changed(['name','skills','area','experience','bio','approval','reason'])
-          && request.resource.data.approval=='pending' && request.resource.data.reason=='')
-        || (admin() && resource.data.approval=='pending' && changed(['approval','reason','approvedBy','approvedAt'])
-          && request.resource.data.approvedBy==request.auth.uid
-          && (request.resource.data.approval=='approved' || (request.resource.data.approval=='rejected' && text(request.resource.data.reason,1,500))));
+      // Eligibility, identity review and salary agreement are written by the operations server.
+
     }
     match /addresses/{id} {
       function book() { return getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/settings/addressBook).data; }
       function valid(d) {
         return role('customer') && d.userId==request.auth.uid && id in book().ids && d.default==(book().defaultId==id)
-          && d.keys().hasOnly(['label','contact','phone','detail','area','note','userId','default'])
+          && d.keys().hasOnly(['label','contact','phone','detail','area','note','userId','default','point'])
           && text(d.label,1,80) && text(d.contact,1,120) && text(d.detail,1,400) && text(d.area,1,120)
+          && (!('point' in d) || (d.point is map && d.point.keys().hasOnly(['lat','lng'])
+            && d.point.lat is number && d.point.lng is number && d.point.lat>=-85 && d.point.lat<=85 && d.point.lng>=-180 && d.point.lng<=180))
           && text(d.note,0,500) && d.phone.matches('0[0-9]{9}');
       }
       allow read: if active() && resource.data.userId==request.auth.uid;
@@ -88,19 +87,6 @@ service cloud.firestore {
       allow delete: if role('customer') && self(resource.data.userId) && !(id in book().ids);
     }
     match /orders/{id} {
-      function newOrder(d) {
-        let s = get(/databases/$(database)/documents/services/$(d.serviceId)).data;
-        let a = get(/databases/$(database)/documents/addresses/$(d.addressId)).data;
-        return role('customer') && self(d.customerId) && d.workerId==null && d.workerName==null && d.status=='pending'
-          && d.keys().hasOnly(['serviceId','serviceName','customerId','customerName','workerId','workerName','addressId','addressSnapshot','area','contactName','contactPhone','entryNote','date','time','scheduledAt','duration','total','status','paymentMethod','paymentStatus','createdAt','inAppVersion'])
-          && d.paymentMethod=='cod' && d.paymentStatus=='unpaid' && s.active && d.serviceName==s.name
-          && d.area==a.area && d.contactName==a.contact && d.contactPhone==a.phone && d.entryNote==a.get('note','')
-          && a.userId==d.customerId && d.addressSnapshot==a.detail+', '+a.area && d.customerName==get(user(request.auth.uid)).data.name
-          && d.duration is int && d.duration>=1 && d.duration<=8 && (s.unit=='giờ' ? d.total==s.price*d.duration : d.total==s.price && d.duration==s.duration)
-          && d.scheduledAt is timestamp && d.scheduledAt>request.time && d.scheduledAt<request.time+duration.value(32,'d')
-          && d.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') && d.time.matches('(0[7-9]|1[0-9]):[0-5][0-9]')
-          && d.inAppVersion==1 && getAfter(offer(id)).data.status=='pending' && notified(id,'pending',d.customerId);
-      }
       function transition(d, old) {
         return active() && d.inAppVersion==1 && notified(id,d.status,d.customerId) && (d.workerId==null || notified(id,d.status,d.workerId)) && (
           (old.status=='pending' && !existsAfter(offer(id)) && (
@@ -112,8 +98,11 @@ service cloud.firestore {
             (old.status=='working' && d.status=='completed' && d.paymentStatus=='paid' && getAfter(payment(id)).data.amount==old.total && changed(['status','updatedAt','paymentStatus','inAppVersion'])))));
       }
       allow read: if party(resource.data) || admin();
-      allow create: if newOrder(request.resource.data);
-      allow update: if transition(request.resource.data, resource.data);
+      // New orders are created by the operations server.
+      allow update: if resource.data.get('inAppVersion',0)!=2 && request.resource.data.status!='accepted' && transition(request.resource.data, resource.data);
+    }
+    match /worker_invitations/{uid}/offers/{id} {
+      allow read: if self(uid) && role('worker');
     }
     match /job_offers/{id} {
       function same(d,o) {
@@ -123,7 +112,7 @@ service cloud.firestore {
           && d.serviceName==o.serviceName && d.date==o.date && d.time==o.time && d.duration==o.duration && d.total==o.total;
       }
       allow read: if approved() || admin();
-      allow create: if (role('customer') && self(request.resource.data.customerId) || admin()) && same(request.resource.data,getAfter(order(id)).data);
+      allow create: if admin() && get(order(id)).data.get('inAppVersion',0)!=2 && same(request.resource.data,getAfter(order(id)).data);
       allow delete: if active() && get(order(id)).data.status=='pending' && (
         (getAfter(order(id)).data.status=='cancelled' && self(get(order(id)).data.customerId)) ||
         (getAfter(order(id)).data.status=='accepted' && self(getAfter(order(id)).data.workerId)));
@@ -137,7 +126,7 @@ service cloud.firestore {
           && d.status=='paid' && o.paymentStatus=='paid' && d.paidAt==request.time;
       }
       allow read: if party(resource.data) || admin();
-      allow create: if paid(request.resource.data);
+      allow create: if get(order(id)).data.get('inAppVersion',0)!=2 && paid(request.resource.data);
     }
     match /work_calendars/{uid} {
       function insert(d,old,slot) {

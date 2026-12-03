@@ -309,7 +309,7 @@ Future<void> saveProfile(String uid, String fullName, String phoneNumber,
     'status': 'active',
     'createdAt': DateTime.now().toIso8601String(),
   });
-  // Người giúp việc có thêm hồ sơ nghề nghiệp, chờ admin duyệt.
+  // Người giúp việc có thêm hồ sơ nháp; chỉ nộp sau khi bổ sung minh chứng.
   if (accountRole == 'worker') {
     batch.set(db.collection('worker_profiles').doc(uid), {
       'name': fullName,
@@ -317,7 +317,7 @@ Future<void> saveProfile(String uid, String fullName, String phoneNumber,
       'area': 'TP. Hồ Chí Minh',
       'experience': '',
       'bio': '',
-      'approval': 'pending',
+      'approval': 'draft',
       'reason': '',
       'rating': 0,
       'reviewCount': 0,

@@ -59,6 +59,7 @@ Future<void> writeAddress(String uid, RecordData input,
           'note'
         ])
           key: (input[key] ?? '').toString().trim(),
+        if (input['point'] is Map) 'point': input['point'],
         'userId': uid,
         'default': next == id,
       });

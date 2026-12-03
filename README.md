@@ -4,15 +4,7 @@
 
 ## Chạy trong VS Code trên Windows
 
-Mở thư mục BeeHome có cả `pubspec.yaml` và `firebase.local.json`. Bản giao diện đã được kiểm tra bằng Flutter 3.47.6 và Dart 3.13.5.
-
-```console
-flutter pub get
-firebase deploy --only firestore:rules --project beehome-efadc
-flutter run -d web-server --web-hostname=127.0.0.1 --web-port=8000 --dart-define-from-file=firebase.local.json
-```
-
-Giữ Terminal đang chạy. Trong Mobile Preview mở [http://127.0.0.1:8000](http://127.0.0.1:8000). Với Chrome, dùng `flutter run -d chrome --dart-define-from-file=firebase.local.json`. Tệp cấu hình của nhóm cần có `BEE_FIREBASE` bằng `true` và các thông số Web App của đúng Firebase project. Dùng `firebase.example.json` để đối chiếu tên trường.
+Mở thư mục có `pubspec.yaml` và cấu hình riêng `firebase.local.json`. Bản sau giữa kỳ cần hai tiến trình cùng chạy: máy chủ nghiệp vụ Node và web Flutter. Cách cài, các lệnh cho Chrome/Mobile Preview và kịch bản nghiệm thu ba vai trò có trong [hướng dẫn chạy BeeHome](docs/SAU_GIUA_KY.md).
 
 ## Chức năng
 
@@ -38,7 +30,7 @@ Giữ Terminal đang chạy. Trong Mobile Preview mở [http://127.0.0.1:8000](h
 ```console
 flutter analyze
 flutter test
-flutter build web --release --dart-define-from-file=firebase.local.json
+flutter build web --release --dart-define-from-file=firebase.local.json --dart-define=BEE_API_BASE=https://TEN-MIEN-API-CUA-NHOM
 ```
 
 Khách vãng lai và người đã đăng nhập bắt đầu ở trang chủ. Nhấn logo để về trang này. Trên máy tính, nút mũi tên thu gọn hoặc ghim thanh công cụ. Trên điện thoại, mở danh sách chức năng bằng nút menu. Trong hồ sơ, người dùng có thể chọn ảnh, nền, tông màu, cỡ chữ và giảm chuyển động.

@@ -7,21 +7,13 @@ Chạy lệnh trong thư mục BeeHome có `pubspec.yaml`, `firebase.json` và `
 1. Trong Firebase Console, mở **Authentication → Sign-in method** và bật **Email/Password**. Mở **Firestore Database → Data** để xác nhận đang ở cơ sở dữ liệu `(default)` của đúng dự án.
 2. Giữ tệp `firebase.local.json` của dự án ở cùng cấp với `pubspec.yaml`. Nếu cài trên máy khác, sao chép mẫu `firebase.example.json` và điền cấu hình **Project settings → Your apps → Web app**. Giữ `BEE_FIREBASE` bằng `true`.
 3. Nếu nhóm có chỉnh quy tắc trực tiếp trên Console sau khi đóng ZIP, đối chiếu phiên bản ở **Firestore Database → Rules** với file đi kèm. Bước triển khai thay bộ quy tắc đang có hiệu lực cho cả nhóm. Xem lại phiên bản trước trong lịch sử Rules nếu cần khôi phục quyền cũ.
-4. Chạy trong CMD.
-
-```bat
-flutter pub get
-firebase deploy --only firestore:rules --project beehome-efadc
-flutter run -d web-server --web-hostname=127.0.0.1 --web-port=8000 --dart-define-from-file=firebase.local.json
-```
-
-Mở `http://127.0.0.1:8000` trong Mobile Preview của VS Code và giữ Terminal đang chạy. Nếu cổng đang có BeeHome cũ, dừng phiên Flutter cũ bằng `q`, rồi chạy lại. Dùng `flutter run -d chrome --dart-define-from-file=firebase.local.json` nếu muốn mở Chrome riêng.
+4. Cài và chạy hai Terminal theo [hướng dẫn sau giữa kỳ](SAU_GIUA_KY.md). Máy chủ cần ADC với quyền đọc/ghi Firestore của project, còn Flutter dùng Firebase Web App và tài khoản đăng nhập riêng của từng người.
 
 Trang chủ đọc các tài liệu dịch vụ đang mở. Danh mục chưa có dữ liệu sẽ hiển thị trạng thái trống. Quản trị viên có thể thêm dịch vụ hoặc tiếp tục dùng bộ nhập CSV trước đây của nhóm. Chỉ triển khai Rules sẽ không nhập lại danh mục hay xóa tài liệu.
 
 ## Tài khoản
 
-Khách hàng và người giúp việc tự chọn vai trò khi đăng ký. Hồ sơ người giúp việc mới ở trạng thái chờ duyệt. Tài khoản quản trị đã cấp trước đây tiếp tục dùng UID cũ và custom claim `role=admin`. Sau khi cấp quyền, đăng xuất và đăng nhập lại.
+Khách hàng và người giúp việc tự chọn vai trò khi đăng ký. Hồ sơ người giúp việc mới ở trạng thái nháp. Họ bổ sung và gửi thì quản lý mới xét và đề nghị lương. Tài khoản quản trị đã cấp trước đây tiếp tục dùng UID cũ và custom claim `role=admin`. Sau khi cấp quyền, đăng xuất và đăng nhập lại.
 
 Khóa tài khoản trong BeeHome chuyển `users/{uid}.status` sang `blocked` và Rules chặn dữ liệu riêng. Nếu tài khoản từng bị vô hiệu hóa tại **Authentication → Users** hoặc bằng công cụ quản lý cũ, người quản trị cũng cần bật lại tài khoản ở Authentication khi mở khóa.
 
@@ -46,7 +38,7 @@ Có thể chạy suite hợp đồng bằng Firebase CLI, Java và Node 22 từ 
 
 ```bat
 npm --prefix functions install
-firebase emulators:exec --only auth,firestore --project demo-beehome-refit "node --test functions/test/workflow.emulator.cjs"
+firebase emulators:exec --only auth,firestore --project demo-beehome-refit "node --test --test-concurrency=1 functions/test/callables.test.cjs functions/test/operations.test.cjs functions/test/workflow.emulator.cjs"
 ```
 
 Nếu muốn thử giao diện bằng Emulator, mở thêm một Terminal chạy bản web với `--dart-define=BEE_EMULATORS=true` và tệp dart-define riêng có project ID trùng với Emulator. Bản chạy từ `firebase.local.json` của nhóm ở mục đầu dùng Firebase thật.

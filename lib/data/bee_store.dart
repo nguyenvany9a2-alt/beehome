@@ -121,6 +121,7 @@ class BeeStore extends ChangeNotifier {
                   .collection('worker_profiles')
                   .where('approval', isEqualTo: 'approved'),
       if (role == 'customer') 'addresses': mine('addresses', 'userId'),
+      if (role == 'worker') 'invitations': db.collection('worker_invitations/$uid/offers'),
       'orders': admin ? db.collection('orders') : mine('orders', party),
       'payments': admin ? db.collection('payments') : mine('payments', party),
       'reviews': admin ? db.collection('reviews') : mine('reviews', party),
@@ -136,7 +137,8 @@ class BeeStore extends ChangeNotifier {
     ];
     _errors.remove(name);
     if (name == 'worker_profiles' && role == 'worker') {
-      final approved = find(name, uid)?['approval'] == 'approved';
+      final profile = find(name, uid);
+      final approved = profile?['approval'] == 'approved' && profile?['version'] == 2;
       if (approved && !subscriptions.containsKey('job_offers')) {
         _listen(
             'job_offers', FirebaseFirestore.instance.collection('job_offers'));

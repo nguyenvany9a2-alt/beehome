@@ -7,6 +7,8 @@ import 'core/locales.dart';
 import 'core/theme.dart';
 import 'data/bee_store.dart';
 import 'features/auth/auth_gate.dart';
+import 'features/advisor/web_debug_stub.dart'
+    if (dart.library.js_interop) 'features/advisor/web_debug.dart';
 import 'features/bee_shell.dart';
 import 'features/booking/booking_flow.dart';
 import 'widgets/common.dart';
@@ -33,6 +35,7 @@ Future<void> main() async {
     return;
   }
   try {
+    enableAdvisorDebugToken();
     await Firebase.initializeApp(options: options);
     if (const bool.fromEnvironment('BEE_EMULATORS')) {
       const host = String.fromEnvironment('BEE_EMULATOR_HOST',

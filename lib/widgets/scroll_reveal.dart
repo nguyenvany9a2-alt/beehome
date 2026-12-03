@@ -3,8 +3,9 @@ import 'package:flutter/rendering.dart';
 
 /// Fade in once when this section first intersects its vertical viewport.
 class ScrollReveal extends StatefulWidget {
-  const ScrollReveal({super.key, required this.child});
+  const ScrollReveal({super.key, required this.child, this.slide = true});
   final Widget child;
+  final bool slide;
 
   @override
   State<ScrollReveal> createState() => _ScrollRevealState();
@@ -97,15 +98,17 @@ class _ScrollRevealState extends State<ScrollReveal>
     return FadeTransition(
       opacity: _progress,
       alwaysIncludeSemantics: true,
-      child: AnimatedBuilder(
-        animation: _progress,
-        child: widget.child,
-        builder: (context, child) => Transform.translate(
-          offset: Offset(0, (1 - _progress.value) * 12),
-          transformHitTests: false,
-          child: child,
-        ),
-      ),
+      child: !widget.slide
+          ? widget.child
+          : AnimatedBuilder(
+              animation: _progress,
+              child: widget.child,
+              builder: (context, child) => Transform.translate(
+                offset: Offset(0, (1 - _progress.value) * 12),
+                transformHitTests: false,
+                child: child,
+              ),
+            ),
     );
   }
 }

@@ -1,6 +1,9 @@
 package com.example.beehome
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.MediaStore
 import android.content.Intent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -10,15 +13,22 @@ import java.io.ByteArrayOutputStream
 class MainActivity : FlutterActivity() {
     private var selection: MethodChannel.Result? = null
     private val photoRequest = 4917
+    private val cameraRequest = 4918
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "beehome/photo").setMethodCallHandler { call, result ->
-            if (call.method != "choose") { result.notImplemented(); return@setMethodCallHandler }
+            if (call.method == "attribution") {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.openstreetmap.org/copyright"))); result.success(null) }
+                catch (e: Exception) { result.error("unavailable","Chưa mở được trang bản quyền.",null) }
+                return@setMethodCallHandler
+            }
+            if (call.method != "choose" && call.method != "capture") { result.notImplemented(); return@setMethodCallHandler }
             if (selection != null) { result.error("busy", "Đang chọn ảnh.", null); return@setMethodCallHandler }
             selection = result
             try {
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                if (call.method == "capture") startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE),cameraRequest)
+                else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "image/*"
                 }, photoRequest)
@@ -29,6 +39,16 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == cameraRequest) {
+            val result = selection ?: return
+            selection = null
+            val bitmap = data?.extras?.get("data") as? Bitmap
+            if (resultCode != Activity.RESULT_OK || bitmap == null) { result.success(null); return }
+            val buffer = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG,90,buffer)
+            result.success(buffer.toByteArray())
+            return
+        }
         if (requestCode != photoRequest) return
         val result = selection ?: return
         selection = null
