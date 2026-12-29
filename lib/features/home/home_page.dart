@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import '../../core/theme.dart';
 import '../../data/bee_store.dart';
 import '../../widgets/bee_footer.dart';
+import '../../widgets/service_photo.dart';
 import '../../widgets/scroll_reveal.dart';
 import '../../widgets/workspace_cards.dart';
 import '../advisor/advisor_page.dart';
+import '../advisor/advisor_history.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -56,10 +58,11 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  late final history = AdvisorHistory.forUser(null);
+
   Future<void> openAdvisor() async {
-    final id = await Navigator.of(context).push<String>(MaterialPageRoute(
-        builder: (_) =>
-            AdvisorPage(services: () => mounted ? widget.services : const [])));
+    final id = await showAdvisorChat(context, history: history,
+        services: () => mounted ? widget.services : const []);
     if (!mounted || id == null) return;
     for (final s in widget.services) {
       if (s['id'] == id && s['active'] == true) {
@@ -160,9 +163,9 @@ class _HomePageState extends State<HomePage> {
                         _Step(
                             Icons.calendar_month_outlined,
                             'Chọn người và thời gian',
-                            'Ghim địa chỉ, hẹn giờ và chọn người còn trống lịch. Bạn cũng có thể để người phù hợp nhận đơn.'),
+                            'Đặt một buổi hoặc lặp lịch theo tuần, tháng. Khi có ghim địa chỉ, bạn có thể xem gợi ý người phù hợp cho tất cả các buổi.'),
                         _Step(Icons.task_alt, 'Theo dõi đến khi hoàn tất',
-                            'Xem tiến độ, thanh toán tiền mặt hoặc chuyển khoản và đánh giá sau buổi làm.'),
+                            'Trao đổi trong đơn, kiểm tra từng hạng mục và ảnh trước khi thanh toán. Bạn có thể đánh giá hoặc đặt lại sau buổi làm.'),
                       ]),
                 ]),
             key: guide),
@@ -363,39 +366,46 @@ class _ServiceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = service;
     return Material(
-        color: const Color(0x45FFFDF5),
+        color: const Color(0xC5FFFDF5),
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
             side: const BorderSide(color: Color(0x687F785D))),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
             onTap: open,
-            child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(children: [
-                        Icon(serviceGlyph(s['icon']), color: forest, size: 19),
-                        const SizedBox(width: 8),
-                        Expanded(
-                            child: Text('${s['category'] ?? 'Dịch vụ tại nhà'}',
-                                style:
-                                    const TextStyle(color: ink, fontSize: 13))),
-                        const Icon(Icons.north_east_rounded,
-                            size: 17, color: forest),
-                      ]),
-                      const SizedBox(height: 12),
-                      Text('${s['name'] ?? ''}',
-                          style: Theme.of(context).textTheme.titleLarge),
-                      const SizedBox(height: 4),
-                      Text(
-                          s['price'] is num
-                              ? '${money(s['price'])} / ${s['unit'] ?? 'gói'}'
-                              : 'Liên hệ BeeHome',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w600, color: ink)),
-                    ]))));
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(height: 136, child: ServicePhoto(s)),
+                  Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(children: [
+                              Icon(serviceGlyph(s['icon']),
+                                  color: forest, size: 19),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                  child: Text(
+                                      '${s['category'] ?? 'Dịch vụ tại nhà'}',
+                                      style: const TextStyle(
+                                          color: ink, fontSize: 13))),
+                              const Icon(Icons.north_east_rounded,
+                                  size: 17, color: forest),
+                            ]),
+                            const SizedBox(height: 12),
+                            Text('${s['name'] ?? ''}',
+                                style: Theme.of(context).textTheme.titleLarge),
+                            const SizedBox(height: 4),
+                            Text(
+                                s['price'] is num
+                                    ? '${money(s['price'])} / ${s['unit'] ?? 'gói'}'
+                                    : 'Liên hệ BeeHome',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w600, color: ink)),
+                          ]))
+                ])));
   }
 }
 

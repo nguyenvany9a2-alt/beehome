@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../widgets/service_photo.dart';
 
 import '../../core/theme.dart';
 import '../../data/bee_store.dart';
@@ -458,13 +459,7 @@ class _ServiceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final r = record;
-    final image = '${r['imageUrl'] ?? ''}'.trim();
     final label = '${r['name'] ?? 'Dịch vụ'}';
-    final icon = serviceGlyph(r['icon']);
-    Widget fallback() => Container(
-        color: leaf,
-        alignment: Alignment.center,
-        child: Icon(icon, color: forest, size: 44));
     final category = '${r['category'] ?? ''}';
     final tag = '${r['tag'] ?? ''}'.trim();
     return Material(
@@ -476,16 +471,9 @@ class _ServiceCard extends StatelessWidget {
         child:
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           SizedBox(
-              height: image.isEmpty ? 82 : 144,
+              height: 144,
               child: Stack(fit: StackFit.expand, children: [
-                InkWell(
-                    onTap: onOpen,
-                    child: image.isEmpty
-                        ? fallback()
-                        : Image.network(image,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, e, t) => fallback(),
-                            excludeFromSemantics: true)),
+                InkWell(onTap: onOpen, child: ServicePhoto(r)),
                 if (tag.isNotEmpty)
                   Positioned(
                       left: 10,

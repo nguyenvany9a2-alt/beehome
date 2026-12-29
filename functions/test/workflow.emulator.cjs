@@ -115,6 +115,15 @@ test('BeeHome • HTTP xác thực, quyền Firestore và hoàn tất đơn cũ'
   await commit(c,[put('addresses/'+addr,{default:false},true),put('addresses/'+addr2,address),put(book,{ids:[addr,addr2],defaultId:addr2})]);
   await commit(c,[del('addresses/'+addr2),put('addresses/'+addr,{default:true},true),put(book,{ids:[addr],defaultId:addr})]);
   await read(w,'addresses/'+addr,403);
+  // Khởi động máy chủ khi một lời mời sắp hết giờ, kể cả khi từng mất bản ghi hẹn giờ.
+  const expiring = 'waiting-' + prefix;
+  const due = Date.now() + 2500;
+  await db.doc('orders/' + expiring).set({
+    status:'pending', customerId:c.uid, workerId:null, preferred:w.uid, inAppVersion:2,
+    createdAt:new Date(due - 3600000).toISOString()
+  });
+  const invite = db.doc('worker_invitations/' + w.uid + '/offers/' + expiring);
+  await invite.set({status:'pending', expiresAtMs:due});
   const proc = spawn(process.execPath,[path.join(__dirname,'../operations/server.cjs'),'--project='+project],{
     env:{...process.env,PORT:'0',GOOGLE_APPLICATION_CREDENTIALS:adc,BEE_BANK_FILE:'',BEE_BIND:'127.0.0.1'},
     stdio:['ignore','pipe','pipe']});
@@ -147,6 +156,20 @@ test('BeeHome • HTTP xác thực, quyền Firestore và hoàn tất đơn cũ'
   const {id}=await ops(c,'book',booking);
   assert.match(id,/^BH-\d{8}-\d{5,}$/);
   assert.equal((await ops(c,'book',booking)).id,id);
+  const code = 'BEE' + prefix.toUpperCase();
+  const coupon = {code, type:'fixed', value:20000, minimum:160000, until:day};
+  await ops(c,'createCoupon',coupon,403);
+  await ops(a,'createCoupon',coupon);
+  await read(c,'coupons/'+code,403);
+  await commit(c,[put('coupons/'+code,{value:1},true)],403);
+  const quote = await ops(c,'quoteCoupon',{code,service:svc,hours:2,total:160000});
+  assert.equal(quote.total,140000);
+  const reduced = await ops(c,'book',{...booking,requestKey:randomUUID(),couponCode:code,
+    discount:quote.discount,payable:quote.total});
+  const priced = (await read(c,'orders/'+reduced.id,200)).fields;
+  assert.equal(Number(priced.total.integerValue),140000);
+  assert.equal(priced.couponCode.stringValue,code);
+  await ops(c,'orderAction',{id:reduced.id,action:'cancel'});
   await read(w,'orders/'+id,403);
   await read(c,'orders/'+id,200);
   await read(w,'job_offers/'+id,403);
@@ -157,6 +180,17 @@ test('BeeHome • HTTP xác thực, quyền Firestore và hoàn tất đơn cũ'
   await commit(c,[put('orders/'+id,{status:'completed',paymentStatus:'paid'},true)],403);
   await ops(c,'orderAction',{id,action:'cancel'});
   assert.equal((await read(c,'orders/'+id,200)).fields.status.stringValue,'cancelled');
+
+  const stop = Date.now() + 8000;
+  const waiting = db.doc('orders/' + expiring);
+  while ((await waiting.get()).data().status === 'pending' && Date.now() < stop) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const expired = (await waiting.get()).data();
+  assert.equal(expired.status, 'cancelled');
+  assert.equal(expired.cancelReason, 'expired');
+  assert.ok(expired.timeline.cancelled >= due);
+  assert.equal((await invite.get()).exists, false);
 
   // A legacy worker may finish a job already assigned; accepting new work requires the new dossier.
   const oldId='legacy-'+prefix, date=Timestamp.now();

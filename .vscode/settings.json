@@ -1,0 +1,17 @@
+{
+  "files.exclude": {
+    ".dart_tool": true,
+    ".flutter-plugins*": true,
+    "build": true,
+    "**/node_modules": true,
+    "android/.gradle": true,
+    "android/.cxx": true,
+    "*-debug.log": true
+  },
+  "explorer.fileNesting.enabled": true,
+  "explorer.fileNesting.expand": false,
+  "explorer.fileNesting.patterns": {
+    "pubspec.yaml": "pubspec.lock, analysis_options.yaml, .metadata",
+    "firebase.json": "firebase.example.json, firebase.local.json, firestore.rules, firestore.indexes.json, banks.local.json"
+  }
+}

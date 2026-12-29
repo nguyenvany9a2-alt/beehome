@@ -1,13 +1,13 @@
 'use strict';
 
-// Chạy từ terminal bằng node ChayBeeHome.cjs. Đặt tệp này cạnh pubspec.yaml.
+// Từ thư mục có pubspec.yaml, chạy node tool/run.cjs.
 const {spawn, spawnSync} = require('node:child_process');
 const {existsSync, readFileSync} = require('node:fs');
 const {createServer} = require('node:net');
 const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
 
-const root = __dirname;
+const root = path.resolve(__dirname, '..');
 const apiUrl = 'http://127.0.0.1:8787';
 const webUrl = 'http://127.0.0.1:8000';
 const windows = process.platform === 'win32';
@@ -76,7 +76,7 @@ async function main() {
   const config = path.join(root, 'firebase.local.json');
   const server = path.join(root, 'functions', 'operations', 'server.cjs');
   if (!existsSync(path.join(root, 'pubspec.yaml')) || !existsSync(server)) {
-    throw new Error('Đặt ChayBeeHome.cjs vào thư mục dự án BeeHome sau giữa kỳ, cạnh pubspec.yaml.');
+    throw new Error('Kiểm tra tool/run.cjs trong thư mục tool và cấu trúc gốc của BeeHome.');
   }
   if (!existsSync(config)) throw new Error('Thiếu firebase.local.json trong thư mục dự án BeeHome.');
   let project;
@@ -107,8 +107,14 @@ async function main() {
   if (!ready) return;
 
   console.log('Máy chủ đã sẵn sàng. Đang mở Flutter Web…');
-  const args = ['run', '-d', 'web-server', '--web-hostname=127.0.0.1', '--web-port=8000',
-    '--dart-define-from-file=firebase.local.json', '--dart-define=BEE_API_BASE=' + apiUrl];
+    const publicApi = process.env.BEE_PUBLIC_API;
+  const args = [
+    'run', '-d', 'web-server',
+    ...(publicApi ? ['--release'] : []),
+    '--web-hostname=127.0.0.1', '--web-port=8000',
+    '--dart-define-from-file=firebase.local.json',
+    '--dart-define=BEE_API_BASE=' + (publicApi || apiUrl),
+  ];
   if (windows) {
     start('Flutter Web', process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'flutter', ...args], {stdio: 'inherit'}, true);
   } else {

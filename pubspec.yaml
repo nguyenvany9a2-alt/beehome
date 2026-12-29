@@ -19,9 +19,9 @@ dependencies:
   http: ^1.2.0
   cloud_functions: ^5.1.3
   firebase_messaging: ^15.1.3
+  shared_preferences: ^2.3.2
 dev_dependencies:
   flutter_lints: ^6.0.0
-  shared_preferences: ^2.3.2
   flutter_test:
     sdk: flutter
 flutter:
@@ -29,6 +29,7 @@ flutter:
   assets:
     - assets/images/saigon-living-room.webp
     - assets/images/saigon-reading-corner.webp
+    - assets/images/services/
     - assets/fonts/worksans/OFL.txt
     - assets/fonts/playfairdisplay/OFL.txt
   fonts:

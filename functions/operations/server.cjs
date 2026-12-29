@@ -72,19 +72,34 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ error: status === 500 ? 'Máy chủ chưa xử lý được. Kiểm tra kết nối Firestore và quyền của máy chủ.' : e.message }));
   }
 });
-let ticking = false;
-async function tick() {
-  if (ticking)
-    return;
-  ticking = true;
+const pollMs = 30000;
+let restored = false;
+async function checkOrders() {
+  let next;
   try {
-    await service.sweep();
+    if (!restored) {
+      await service.restoreExpiries();
+      restored = true;
+    }
+  } catch (e) {
+    console.error('BeeHome restoreExpiries', e.code ?? e.name);
+  }
+  try {
+    next = await service.sweep(pollMs);
+  } catch (e) {
+    console.error('BeeHome sweep', e.code ?? e.name);
+  }
+  const wait = next == null ? pollMs : Math.max(1, Math.min(pollMs, next - Date.now()));
+  setTimeout(checkOrders, wait).unref();
+}
+
+async function sendNotices() {
+  try {
     await service.dispatch();
   } catch (e) {
-    console.error('BeeHome background', e.code ?? e.name);
-  } finally {
-    ticking = false;
+    console.error('BeeHome dispatch', e.code ?? e.name);
   }
+  setTimeout(sendNotices, pollMs).unref();
 }
 async function start() {
   try {
@@ -96,9 +111,8 @@ async function start() {
   }
   server.listen(port, process.env.BEE_BIND || '127.0.0.1', () => {
     console.log('BeeHome \xB7 ' + projectId + ' \xB7 port ' + server.address().port + ' \xB7 ' + banks.length + ' tài khoản nhận.');
-    void tick();
-    const timer = setInterval(tick, 30000);
-    timer.unref();
+    void checkOrders();
+    void sendNotices();
   });
 }
 start();

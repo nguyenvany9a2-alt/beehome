@@ -7,7 +7,7 @@ const evidenceByteLimit = 700 * 1024;
 // The Firestore profile allows a data URL of at most 80,000 characters.
 const avatarByteLimit = ((80000 - 22) ~/ 4) * 3;
 
-String _photoType(Uint8List bytes) {
+String photoType(Uint8List bytes) {
   final isPng = bytes.length >= 8 &&
       bytes[0] == 137 &&
       bytes[1] == 80 &&
@@ -42,7 +42,7 @@ Future<Uint8List> preparePickedPhoto(Uint8List bytes,
   if (bytes.isEmpty) throw StateError('Tệp ảnh trống. Hãy chọn lại ảnh.');
   try {
     return await codec.encodePhoto(bytes,
-        mime: _photoType(bytes),
+        mime: photoType(bytes),
         avatar: avatar,
         maxPixels: avatar ? 40000000 : 50000000,
         maxBytes: avatar ? avatarByteLimit : evidenceByteLimit);

@@ -3,6 +3,7 @@ import '../../core/theme.dart';
 import '../../data/bee_store.dart';
 import '../../widgets/workspace_cards.dart';
 import 'api.dart';
+import 'report_charts.dart';
 import 'order_progress.dart' show progressLabels;
 
 class _ValueRow extends StatelessWidget {
@@ -25,9 +26,8 @@ class _ValueRow extends StatelessWidget {
 }
 
 class _Ranking extends StatelessWidget {
-  const _Ranking(this.counts, {this.labels = const {}});
+  const _Ranking(this.counts);
   final Map counts;
-  final Map<String, String> labels;
   @override
   Widget build(BuildContext context) {
     final rows = counts.entries
@@ -45,7 +45,7 @@ class _Ranking extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 9),
             child: Column(children: [
               Row(children: [
-                Expanded(child: Text(labels[e.key] ?? '${e.key}')),
+                Expanded(child: Text('${e.key}')),
                 const SizedBox(width: 8),
                 Text('${e.value}',
                     style: const TextStyle(fontWeight: FontWeight.bold))
@@ -166,9 +166,10 @@ class AdminReport extends StatelessWidget {
       required this.data,
       this.onStaff,
       this.onOrders,
+      this.onCases,
       this.onServices});
   final RecordData data;
-  final VoidCallback? onStaff, onOrders, onServices;
+  final VoidCallback? onStaff, onOrders, onCases, onServices;
   @override
   Widget build(BuildContext context) {
     final d = data,
@@ -188,10 +189,11 @@ class AdminReport extends StatelessWidget {
             Icons.schedule),
       ]),
       const SizedBox(height: 14),
+      RevenueChart(values: Map<String, num>.from(d['revenue'] as Map? ?? {})),
+      const SizedBox(height: 14),
       AdaptiveTiles(minWidth: 325, maxColumns: 2, children: [
         SectionCard('Trạng thái đơn trong kỳ',
-            icon: Icons.donut_small,
-            child: _Ranking(status, labels: progressLabels)),
+            icon: Icons.donut_small, child: OrderBreakdown(counts: status)),
         SectionCard('Việc cần xử lý hiện tại',
             icon: Icons.inbox_outlined,
             child: Column(
@@ -205,6 +207,17 @@ class AdminReport extends StatelessWidget {
                             onPressed: onStaff,
                             child: const Text('Mở danh sách duyệt'))),
                   const Divider(),
+                  _ValueRow(
+                      'Đơn có phản ánh cần xử lý', '${d['openCases'] ?? 0}'),
+                  if (onCases != null)
+                    Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                            onPressed: onCases,
+                            child: const Text('Xem phản ánh'))),
+                  _ValueRow(
+                      'Chờ khách nghiệm thu', '${d['awaitingChecks'] ?? 0}'),
+                  _ValueRow('Yêu cầu làm lại', '${d['reworking'] ?? 0}'),
                   _ValueRow('Chuyển khoản chờ xác minh',
                       '${d['awaitingTransfer'] ?? 0}'),
                   if (onOrders != null)

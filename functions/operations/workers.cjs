@@ -8,11 +8,13 @@ const {
   cleanApplication,
   validateSubmission,
   publicPoint,
-  optionAllowed,
+  point,
+  clock,
   dayString,
   millis
 } = require('./domain.cjs');
 
+const {seriesDates, eligible, ratingSummary, matchScore} = require('./planning.cjs');
 function createWorkers(ctx) {
   const {db, now, role, atomic, notify} = ctx;
   const ref = (col, id) => db.collection(col).doc(id);
@@ -232,10 +234,18 @@ function createWorkers(ctx) {
     });
   }
   async function directory(a, v) {
+    let dates;
+    if (v.service) {
+      key(v.service);
+      clock(v.time);
+      whole(v.hours, 1, 8, 'Thời lượng không hợp lệ.');
+      check(point(v.point), 'Cần ghim địa chỉ để tính khoảng cách.');
+      dates = seriesDates(v);
+    }
     const workers = await db.collection('worker_profiles').where('approval', '==', 'approved').get();
     const items = await Promise.all(workers.docs.map(async d => {
       const w = d.data(), person = (await ref('users', d.id).get()).data();
-      if (person?.status !== 'active')
+      if (person?.status !== 'active' || person.role !== 'worker')
         return null;
       const row = {
         id: d.id,
@@ -248,14 +258,27 @@ function createWorkers(ctx) {
         point: w.publicPoint ?? null,
         presence: w.version === 2 ? w.presence : 'resting'
       };
+      const totals = (await ref('rating_totals', d.id).get()).data();
+      Object.assign(row, ratingSummary(w, totals));
       if (v.service) {
-        const p = (await ref('worker_applications', d.id).get()).data();
-        if (!optionAllowed(w, p, v.service, v.date, v.time, v.hours, v.point) || !row.point)
-          return null;
+        if (!row.point) return null;
+        const [app, assigned] = await Promise.all([
+          ref('worker_applications', d.id).get(),
+          db.collection('orders').where('workerId', '==', d.id).get()
+        ]);
+        const p = app.data();
+        const jobs = assigned.docs.map(doc => ({...doc.data(), id: doc.id}));
+        if (!p?.form?.point || !eligible(w, p, jobs, v, dates)) return null;
+        Object.assign(row, matchScore(p.form, v, jobs, ratingSummary(w, totals)), {presence: 'free'});
       }
       return row;
     }));
-    return { items: items.filter(Boolean) };
+    const result = items.filter(Boolean);
+    if (v.service) {
+      result.sort((a, b) => b.score - a.score || b.ratingCount - a.ratingCount || a.id.localeCompare(b.id));
+      result.slice(0, 3).forEach((row, i) => { row.rank = i + 1; });
+    }
+    return { items: result };
   }
   async function workerDetails(a, v) {
     const uid = key(v.uid ?? a.uid);
@@ -276,16 +299,13 @@ function createWorkers(ctx) {
     const services = {};
     for (const o of done)
       services[o.serviceName] = (services[o.serviceName] ?? 0) + 1;
-    const extra = totals.data() ?? {}, n = (w?.reviewCount ?? 0) + (extra.count ?? 0);
-    const sum = (w?.ratingSum ?? (w?.rating ?? 0) * (w?.reviewCount ?? 0)) + (extra.sum ?? 0);
     const data = {
       jobs: list.length,
       completed: done.length,
       hours: time.reduce((t, o) => t + (o.workEnd - o.workStart) / 3600000, 0),
       missingTimes: done.filter(o => !o.workStart || !o.workEnd).length,
       services,
-      rating: n ? sum / n : 0,
-      ratingCount: n,
+      ...ratingSummary(w, totals.data()),
       reviews: reviews.docs.map(d => ({
         stars: d.data().stars,
         comment: d.data().comment ?? '',

@@ -11,14 +11,13 @@ const {
   clock,
   dayString,
   validDay,
-  optionAllowed,
-  millis,
-  busyOrder,
   hash,
   orderCode,
   reasons,
   vietQR
 } = require('./domain.cjs');
+const {couponCode, quote, servicePrice} = require('./coupons.cjs');
+const {seriesDates, startAt, eligible, scopeOf} = require('./planning.cjs');
 function createOrders(ctx, workers) {
   const {db, now, role, atomic, notify, banks} = ctx;
   const ref = (col, id) => db.collection(col).doc(id);
@@ -53,11 +52,18 @@ function createOrders(ctx, workers) {
     check(v.method !== 'bank' || bank, 'Chọn tài khoản nhận hợp lệ.', 400);
     const target = v.preferred ? key(v.preferred) : null;
     check(validDay(v.date), 'Ngày làm không hợp lệ.', 400);
+    const dates = seriesDates(v);
+    const code = v.couponCode == null ? null : couponCode(v.couponCode);
+    const identity = [sid, aid, v.method, bank?.id, target, dates, v.time, v.total, v.hours, v.confirmedAddress, v.confirmedPoint?.lat, v.confirmedPoint?.lng];
+    if (code) identity.push(code, v.discount, v.payable);
+    const fingerprint = hash(JSON.stringify(identity));
     const minutes = clock(v.time);
     return atomic(a, async tx => {
       const idem = ref('order_requests', hash(a.uid + '|' + nonce)), existing = (await tx.get(idem)).data();
-      if (existing)
-        return { id: existing.order };
+      if (existing) {
+        check(!existing.fingerprint || fingerprint === existing.fingerprint, 'Yêu cầu này đã được ghi nhận. Hãy kiểm tra Đơn của tôi.');
+        return { id: existing.order, ids: existing.orders ?? [existing.order] };
+      }
       const n = now(), start = Date.parse(v.date + 'T' + v.time + ':00+07:00');
       check(start > n && start <= n + 32 * 24 * HOUR && minutes >= 420 && minutes < 1200, 'Chọn lịch tương lai từ 07:00 đến 19:59, trong 31 ngày.');
       const [sr, ar] = await Promise.all([
@@ -66,92 +72,162 @@ function createOrders(ctx, workers) {
       ]);
       const svc = sr.data(), ad = ar.data();
       check(svc?.active && ad?.userId === a.uid, 'Dịch vụ hoặc địa chỉ không còn hợp lệ.');
-      const hours = whole(svc.unit === 'giờ' ? v.hours : svc.duration, 1, 8, 'Thời lượng từ 1 đến 8 giờ.');
-      const total = whole(svc.price * (svc.unit === 'giờ' ? hours : 1), 1, 9999999999, 'Đơn giá chưa hợp lệ.');
+      const {hours, subtotal} = servicePrice(svc, v.hours);
+      const pricing = code ? await quote(tx, db, code, subtotal, n) : {total: subtotal};
+      if (code) {
+        check(v.discount === pricing.discount && v.payable === pricing.total,
+          'Giá sau giảm đã thay đổi. Vui lòng áp dụng lại mã.');
+      } else {
+        check(!v.discount && (v.payable == null || v.payable === subtotal),
+          'Hãy áp dụng mã trước khi đặt dịch vụ.');
+      }
+      const scope = scopeOf(svc);
+      if (v.scope != null)
+        check(JSON.stringify(scope) === JSON.stringify(v.scope), 'Phạm vi dịch vụ đã thay đổi. Vui lòng chọn lại dịch vụ.');
+      if (dates.length > 1) {
+        check(JSON.stringify(v.dates) === JSON.stringify(dates) && v.seriesTotal === pricing.total * dates.length,
+          'Kiểm tra ngày và tổng tiền cho các buổi trong lịch.');
+      }
       const loc = [
           ad.detail,
           ad.area
         ].filter(Boolean).join(', '), coords = point(ad.point);
       const confirmedPoint = point(v.confirmedPoint);
       check(coords?.lat === confirmedPoint?.lat && coords?.lng === confirmedPoint?.lng, 'Ghim địa chỉ đã thay đổi. Chọn lại vị trí trước khi đặt.');
-      check((String(ad.detail ?? '').trim().length >= 5 || coords) && loc && v.confirmedAddress === loc && v.total === total, 'Giá hoặc địa chỉ đã thay đổi. Kiểm tra lại trước khi đặt.');
+      check((String(ad.detail ?? '').trim().length >= 5 || coords) && loc && v.confirmedAddress === loc && v.total === subtotal, 'Giá hoặc địa chỉ đã thay đổi. Kiểm tra lại trước khi đặt.');
       if (target) {
-        const [p, app, user] = await Promise.all([
+        const [p, app, user, assigned] = await Promise.all([
           tx.get(ref('worker_profiles', target)),
           tx.get(ref('worker_applications', target)),
-          tx.get(ref('users', target))
+          tx.get(ref('users', target)),
+          tx.get(db.collection('orders').where('workerId', '==', target))
         ]);
-        check(user.data()?.status === 'active' && coords && optionAllowed(p.data(), app.data(), sid, v.date, v.time, hours, coords), 'Người đã chọn hiện không trống, ngoài phạm vi hoặc không làm trong ca này.');
+        const jobs = assigned.docs.map(d => ({...d.data(), id: d.id}));
+        check(user.data()?.status === 'active' && user.data()?.role === 'worker' && coords &&
+          app.data()?.form?.point && eligible(p.data(), app.data(), jobs, {service: sid, time: v.time, hours, point: coords}, dates),
+          'Người đã chọn không còn trống tất cả các buổi, ngoài phạm vi hoặc không làm trong ca này.');
       }
-      const day = dayString(n), countRef = ref('order_sequences', day), seq = ((await tx.get(countRef)).data()?.last ?? 0) + 1;
-      const id = orderCode(n, seq), expiresAtMs = n + HOUR;
-      const o = {
-        code: id,
-        inAppVersion: 2,
-        serviceId: sid,
-        serviceName: svc.name,
-        customerId: a.uid,
-        customerName: a.name,
-        workerId: null,
-        workerName: null,
-        preferred: target,
-        addressId: aid,
-        addressSnapshot: loc,
-        point: coords,
-        area: ad.area,
-        contactName: ad.contact,
-        contactPhone: ad.phone,
-        entryNote: ad.note ?? '',
-        date: v.date,
-        time: v.time,
-        duration: hours,
-        total,
-        scheduledAt: Timestamp.fromMillis(start),
-        createdAt: new Date(n).toISOString(),
-        expiresAtMs,
-        timeline: { pending: n },
-        status: 'pending',
-        paymentMethod: v.method,
-        paymentStatus: 'unpaid',
-        bank: bank ?? null
-      };
-      tx.create(ref('orders', id), o);
-      tx.create(idem, { order: id });
-      tx.set(countRef, { last: seq });
-      tx.set(ref('offer_expiries', id), { deadline: expiresAtMs });
-      tx.set(target ? invites(target, id) : ref('job_offers', id), publicOffer(o));
-      notify(tx, a.uid, 'Đặt lịch thành công', 'Đơn ' + id + ' đang chờ nhận.', id + '-placed', id);
-      if (target)
-        notify(tx, target, 'Bạn có lời mời nhận việc', 'Xem thời gian và khu vực trước khi phản hồi.', id + '-invite', id);
-      return { id };
+      const countRef = ref('order_sequences', dayString(n));
+      const seq = (await tx.get(countRef)).data()?.last ?? 0;
+      const ids = dates.map((_, i) => orderCode(n, seq + i + 1));
+      const expiresAtMs = n + HOUR;
+      for (const [index, date] of dates.entries()) {
+        const id = ids[index];
+        const o = {
+          code: id,
+          inAppVersion: 2,
+          serviceId: sid,
+          serviceName: svc.name,
+          customerId: a.uid,
+          customerName: a.name,
+          workerId: null,
+          workerName: null,
+          preferred: target,
+          addressId: aid,
+          addressSnapshot: loc,
+          point: coords,
+          area: ad.area ?? '',
+          contactName: ad.contact,
+          contactPhone: ad.phone,
+          entryNote: ad.note ?? '',
+          date,
+          time: v.time,
+          duration: hours,
+          ...pricing,
+          scheduledAt: Timestamp.fromMillis(startAt(date, v.time)),
+          createdAt: new Date(n).toISOString(),
+          expiresAtMs,
+          timeline: {pending: n},
+          status: 'pending',
+          paymentMethod: v.method,
+          paymentStatus: 'unpaid',
+          bank: bank ?? null,
+          tasks: scope.map(title => ({title, done: false})),
+          qualityRevision: 0,
+          ...(dates.length > 1 ? {
+            series: {id: ids[0], cadence: v.cadence, index: index + 1, count: dates.length}
+          } : {})
+        };
+        tx.create(ref('orders', id), o);
+        tx.set(ref('offer_expiries', id), {deadline: expiresAtMs});
+        tx.set(target ? invites(target, id) : ref('job_offers', id), publicOffer(o));
+        notify(tx, a.uid, 'Đặt lịch thành công', 'Đơn ' + id + ' đang chờ nhận.', id + '-placed', id);
+        if (target)
+          notify(tx, target, 'Bạn có lời mời nhận việc', 'Xem thời gian và khu vực trước khi phản hồi.', id + '-invite', id);
+      }
+      tx.create(idem, {order: ids[0], orders: ids, fingerprint});
+      tx.set(countRef, {last: seq + dates.length});
+      return {id: ids[0], ids};
     });
   }
+  function deadline(o) {
+    if (Number.isSafeInteger(o.expiresAtMs)) return o.expiresAtMs;
+    const created = o.timeline?.pending ?? o.createdAt;
+    const ms = typeof created === 'number' ? created
+      : typeof created === 'string' ? Date.parse(created) : created?.toMillis?.();
+    return Number.isSafeInteger(ms) && ms > 0 ? ms + HOUR : null;
+  }
+
+  // Rà soát một lần khi khởi động. Kiểm tra lại trong giao dịch nếu đơn vừa được nhận.
+  async function restoreExpiries() {
+    const [pending, timers] = await Promise.all([
+      db.collection('orders').where('status', '==', 'pending')
+        .select('createdAt', 'timeline.pending', 'expiresAtMs', 'workerId').get(),
+      db.collection('offer_expiries').get()
+    ]);
+    const indexed = new Map(timers.docs.map(d => [d.id, d.data().deadline]));
+    for (const d of pending.docs) {
+      const o = d.data(), due = deadline(o);
+      if (o.workerId || !due || (o.expiresAtMs === due && indexed.get(d.id) === due)) continue;
+      await db.runTransaction(async tx => {
+        const current = (await tx.get(d.ref)).data();
+        if (current?.status !== 'pending' || current.workerId) return;
+        const expiresAtMs = deadline(current);
+        if (!expiresAtMs) return;
+        if (current.expiresAtMs !== expiresAtMs) tx.update(d.ref, {expiresAtMs});
+        tx.set(ref('offer_expiries', d.id), {deadline: expiresAtMs});
+      });
+    }
+  }
+
   async function expire(id) {
     await db.runTransaction(async tx => {
       const r = ref('orders', id), o = (await tx.get(r)).data();
-      if (!o || o.status !== 'pending') {
-        tx.delete(ref('offer_expiries', id));
+      const timer = ref('offer_expiries', id);
+      if (o?.status !== 'pending' || o.workerId) {
+        tx.delete(timer);
         return;
       }
-      if (!o.expiresAtMs || o.expiresAtMs > now())
+      const due = deadline(o);
+      const n = now();
+      if (!due || due > n) {
+        if (due) tx.set(timer, {deadline: due});
+        else tx.delete(timer);
         return;
+      }
       dropOffer(tx, id, o);
       tx.update(r, {
         status: 'cancelled',
         cancelReason: 'expired',
         preferred: null,
-        'timeline.cancelled': now()
+        updatedAt: new Date(n).toISOString(),
+        'timeline.cancelled': n
       });
-      notify(tx, o.customerId, 'Đơn đã tự hủy', 'Không có người nhận trong một giờ kể từ khi đặt.', id + '-expired', id);
+      notify(tx, o.customerId, 'Đơn đã tự hủy', 'Đơn ' + id + ' chưa có người nhận sau 60 phút kể từ khi đặt.', id + '-expired', id);
       if (o.preferred)
         notify(tx, o.preferred, 'Lời mời đã hết hạn', 'Đơn ' + id + ' đã đóng.', id + '-expired-invite', id);
     });
   }
-  async function sweep() {
-    const q = await db.collection('offer_expiries').where('deadline', '<=', now()).orderBy('deadline').limit(100).get();
-    for (const d of q.docs)
+
+  // Đọc trước các hạn sắp tới để đặt lịch đúng mốc, kể cả khi không có trình duyệt mở.
+  async function sweep(lookAheadMs = 0) {
+    const q = await db.collection('offer_expiries').where('deadline', '<=', now() + lookAheadMs)
+      .orderBy('deadline').limit(100).get();
+    for (const d of q.docs) {
+      if (d.data().deadline > now()) return d.data().deadline;
       await expire(d.id);
-    return q.size;
+    }
+    return q.size === 100 ? now() : null;
   }
   async function action(a, v) {
     const id = key(v.id), op = v.action;
@@ -171,6 +247,8 @@ function createOrders(ctx, workers) {
           enroute: 'Đang di chuyển',
           arrived: 'Đã đến nơi',
           working: 'Đang làm',
+          checking: 'Chờ khách nghiệm thu',
+          rework: 'Khách yêu cầu làm lại',
           awaitingPayment: 'Đã làm xong, chờ thanh toán',
           completed: 'Đã thanh toán và hoàn thành',
           cancelled: 'Đã hủy đơn'
@@ -179,7 +257,7 @@ function createOrders(ctx, workers) {
             o.customerId,
             wid ?? (op === 'accept' ? a.uid : null)
           ].filter(Boolean)))
-          notify(tx, uid, names[s], 'Đơn ' + id, id + '-' + s, id);
+          notify(tx, uid, names[s], 'Đơn ' + id, id + '-' + s + '-' + (o.qualityRevision ?? 0), id);
       };
       if (op === 'decline') {
         role(a, 'worker');
@@ -211,15 +289,18 @@ function createOrders(ctx, workers) {
         });
       } else if (op === 'accept') {
         role(a, 'worker');
-        const newer = o.inAppVersion === 2;
-        check(o.status === 'pending' && (!o.preferred || o.preferred === a.uid) && (!newer || n < o.expiresAtMs), 'Đơn đã có người nhận hoặc đã hết hạn.');
+        const due = deadline(o);
+        check(o.status === 'pending' && !wid && (!o.preferred || o.preferred === a.uid) &&
+          (due == null ? o.inAppVersion !== 2 : n < due), 'Đơn đã có người nhận hoặc đã hết hạn.');
         const [p, app, assigned] = await Promise.all([
           tx.get(ref('worker_profiles', a.uid)),
           tx.get(ref('worker_applications', a.uid)),
           tx.get(db.collection('orders').where('workerId', '==', a.uid))
         ]);
-        const start = millis(o.scheduledAt) || Date.parse(o.date + 'T' + o.time + ':00+07:00');
-        check(start > n && optionAllowed(p.data(), app.data(), o.serviceId, o.date, o.time, o.duration, o.point) && !p.data()?.activeOrder && !assigned.docs.some(d => busyOrder(d.data())), 'Bạn chưa trống lịch, ngoài phạm vi làm việc hoặc đơn đã qua giờ.');
+        const jobs = assigned.docs.map(d => ({...d.data(), id: d.id}));
+        const criteria = {service: o.serviceId, time: o.time, hours: o.duration, point: o.point};
+        check(startAt(o.date, o.time) > n && eligible(p.data(), app.data(), jobs, criteria, [o.date]),
+          'Bạn chưa trống lịch, ngoài phạm vi làm việc hoặc đơn đã qua giờ.');
         dropOffer(tx, id, o);
         update('accepted', {
           workerId: a.uid,
@@ -230,44 +311,76 @@ function createOrders(ctx, workers) {
           paymentMethod: o.paymentMethod ?? 'cod',
           paymentStatus: o.paymentStatus ?? 'unpaid'
         });
-        tx.update(p.ref, {
-          presence: 'assigned',
-          activeOrder: id
-        });
-      } else if ([
-          'enroute',
-          'arrived',
-          'working',
-          'finish'
-        ].includes(op)) {
+        // Serialize reservations for this worker even when accepting two distinct jobs.
+        tx.update(app.ref, {scheduleRevision: (app.data().scheduleRevision ?? 0) + 1});
+      } else if (op === 'task') {
         role(a, 'worker');
-        const from = {
-          enroute: 'accepted',
-          arrived: 'enroute',
-          working: 'arrived',
-          finish: 'working'
-        };
-        check(mine && o.status === from[op], 'Không thể bỏ qua bước hoặc thao tác trên đơn người khác.');
-        const p = ref('worker_profiles', a.uid);
-        if (op === 'finish') {
-          if (v.proof)
-            tx.set(ref('order_proofs', id), {
-              ...workers.imageData(v.proof),
-              at: n,
-              workerId: a.uid,
-              customerId: o.customerId
-            });
-          update('awaitingPayment', {
-            workEnd: n,
-            hasProof: !!v.proof
-          });
-          tx.update(p, {
-            activeOrder: null,
-            presence: 'free'
-          });
+        check(mine && ['working', 'rework'].includes(o.status) && Array.isArray(o.tasks),
+          'Không thể cập nhật hạng mục này.');
+        check(v.revision === o.qualityRevision, 'Danh sách đã thay đổi. Vui lòng kiểm tra lại.');
+        if (o.status === 'rework') {
+          const profile = (await tx.get(ref('worker_profiles', wid))).data();
+          check(!profile?.activeOrder || profile.activeOrder === id, 'Hãy kết thúc công việc đang thực hiện trước khi làm lại.');
+        }
+        const i = whole(v.index, 0, o.tasks.length - 1, 'Hạng mục không hợp lệ.');
+        check(typeof v.done === 'boolean' && (o.status !== 'rework' || o.tasks[i].redo),
+          'Chỉ làm lại hạng mục khách đã chọn.');
+        o.tasks[i].done = v.done;
+        o.tasks[i].doneAt = v.done ? n : null;
+        tx.update(r, {tasks: o.tasks, qualityRevision: o.qualityRevision + 1});
+      } else if (op === 'beforeProof') {
+        role(a, 'worker');
+        check(mine && ['arrived', 'working'].includes(o.status) && !o.tasks?.some(t => t.done),
+          'Chụp ảnh trước khi đánh dấu hạng mục đã xong.');
+        tx.set(ref('order_proofs', id).collection('photos').doc('before'),
+          {...workers.imageData(v.proof), at: n, workerId: wid});
+        tx.update(r, {hasBefore: true});
+      } else if (op === 'inspect') {
+        role(a, 'customer');
+        check(customer && o.status === 'checking' && v.revision === o.qualityRevision,
+          'Đơn chưa chờ nghiệm thu hoặc hạng mục đã thay đổi.');
+        const revision = o.qualityRevision + 1;
+        if (v.accept === true) {
+          check(o.tasks.every(t => t.done), 'Vẫn còn hạng mục cần thực hiện.');
+          update('awaitingPayment', {approvedAt: n, qualityRevision: revision});
         } else {
-          update(op, op === 'working' ? { workStart: n } : {});
-          tx.update(p, { presence: op === 'working' ? 'working' : 'assigned' });
+          const note = str(v.note, 500);
+          const i = whole(v.index, 0, o.tasks.length - 1, 'Hạng mục không hợp lệ.');
+          check(note.length >= 3, 'Ghi rõ nội dung cần làm lại.');
+          const tasks = o.tasks.map((t, pos) => ({...t, redo: pos === i, done: pos !== i}));
+          tasks[i].doneAt = null;
+          tx.create(r.collection('inspections').doc(String(revision)), {at: n, index: i, note});
+          update('rework', {tasks, redoNote: note, qualityRevision: revision});
+        }
+      } else if (['enroute', 'arrived', 'working', 'finish'].includes(op)) {
+        role(a, 'worker');
+        const from = {enroute: 'accepted', arrived: 'enroute', working: 'arrived', finish: 'working'};
+        const redoing = op === 'finish' && o.status === 'rework';
+        check(mine && (o.status === from[op] || redoing), 'Không thể bỏ qua bước hoặc thao tác trên đơn người khác.');
+        const p = ref('worker_profiles', a.uid);
+        const profile = (await tx.get(p)).data();
+        if (profile.activeOrder && profile.activeOrder !== id) {
+          const active = (await tx.get(ref('orders', profile.activeOrder))).data();
+          check(!['enroute', 'arrived', 'working'].includes(active?.status), 'Bạn đang thực hiện một đơn khác.');
+        }
+        if (op === 'finish') {
+          if (o.tasks) {
+            check(o.tasks.every(t => t.done) && v.revision === o.qualityRevision, 'Kiểm tra và hoàn tất các hạng mục trước khi gửi.');
+          }
+          if (v.proof) {
+            tx.set(ref('order_proofs', id), {
+              ...workers.imageData(v.proof), at: n, workerId: a.uid, customerId: o.customerId
+            });
+          }
+          update(o.tasks ? 'checking' : 'awaitingPayment', {
+            workEnd: o.workEnd ?? n,
+            hasProof: !!v.proof || !!o.hasProof,
+            ...(o.tasks ? {qualityRevision: o.qualityRevision + 1} : {})
+          });
+          if (!redoing) tx.update(p, {activeOrder: null, presence: 'free'});
+        } else {
+          update(op, op === 'working' ? {workStart: n} : {});
+          tx.update(p, {activeOrder: id, presence: op === 'working' ? 'working' : 'assigned'});
         }
       } else if (op === 'payCash' || op === 'approveTransfer') {
         const cash = op === 'payCash';
@@ -362,7 +475,9 @@ function createOrders(ctx, workers) {
       o.customerId,
       o.workerId
     ].includes(a.uid)), 'Không có quyền xem ảnh.', 403);
-    const d = (await ref('order_proofs', id).get()).data();
+    const after = ref('order_proofs', id);
+    const file = v.side === 'before' ? after.collection('photos').doc('before') : after;
+    const d = (await file.get()).data();
     check(d, 'Chưa có minh chứng.', 404);
     return { data: d.bytes.toString('base64') };
   }
@@ -388,6 +503,7 @@ function createOrders(ctx, workers) {
   return {
     create,
     action,
+    restoreExpiries,
     sweep,
     proof,
     paymentQR

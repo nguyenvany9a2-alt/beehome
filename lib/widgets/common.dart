@@ -121,7 +121,7 @@ String statusLabel(dynamic value) =>
     {
       'pending': 'Chờ nhận',
       'accepted': 'Đã nhận',
-      'draft':'Bản nháp','enroute':'Đang di chuyển','arrived':'Đã đến nơi','awaitingPayment':'Chờ thanh toán','reported':'Chờ đối soát',
+      'draft':'Bản nháp','enroute':'Đang di chuyển','arrived':'Đã đến nơi','checking':'Chờ nghiệm thu','rework':'Cần làm lại','cases':'Phản ánh cần xử lý','awaitingPayment':'Chờ thanh toán','reported':'Chờ đối soát',
       'working': 'Đang làm',
       'completed': 'Hoàn thành',
       'cancelled': 'Đã hủy',

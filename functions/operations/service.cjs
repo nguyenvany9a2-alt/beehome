@@ -2,6 +2,8 @@
 const {createWorkers} = require('./workers.cjs');
 const {createOrders} = require('./orders.cjs');
 const {createManagement} = require('./management.cjs');
+const {createCoupons} = require('./coupons.cjs');
+const {createSupport} = require('./support.cjs');
 const {
   requireThat: check,
   key,
@@ -55,6 +57,8 @@ function createService(db, banks = [], now = Date.now) {
   };
   const w = createWorkers(ctx), o = createOrders(ctx, w), m = createManagement(ctx);
   const handlers = {
+    ...createCoupons(ctx),
+    ...createSupport(ctx, w),
     application: w.application,
     saveApplication: w.save,
     uploadEvidence: w.upload,
@@ -132,6 +136,7 @@ function createService(db, banks = [], now = Date.now) {
   }
   return {
     call,
+    restoreExpiries: o.restoreExpiries,
     sweep: o.sweep,
     dispatch: m.dispatch
   };

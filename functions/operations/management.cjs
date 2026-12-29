@@ -112,10 +112,21 @@ function createManagement(ctx) {
       services[o.serviceName] = (services[o.serviceName] ?? 0) + 1;
     }
     const amount = cond => payments.filter(cond).reduce((t, p) => t + (p.amount ?? 0), 0);
+    const revenue = {};
+    for (const p of payments) {
+      const at = millis(p.paidAt);
+      if (!at) continue;
+      const label = dayString(at).slice(0, period ? 10 : 7);
+      revenue[label] = (revenue[label] ?? 0) + (p.amount ?? 0);
+    }
     const bonuses = bb.docs.map(d => d.data()).filter(b => !period || b.period === period);
     const apps = ww.docs.map(d => d.data());
     return {
       statuses,
+      revenue,
+      openCases: orders.filter(o => Object.values(o.caseStates ?? {}).some(s => s !== 'resolved')).length,
+      awaitingChecks: orders.filter(o => o.status === 'checking').length,
+      reworking: orders.filter(o => o.status === 'rework').length,
       services,
       customers: uu.docs.filter(d => d.data().role === 'customer').length,
       workers: uu.docs.filter(d => d.data().role === 'worker').length,

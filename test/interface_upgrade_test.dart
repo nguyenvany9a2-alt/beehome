@@ -109,6 +109,7 @@ void main() {
 
     Finder menu(String title) => find.widgetWithText(ListTile, title);
     await login('customer');
+    expect(menu('Mã giảm giá'), findsNothing);
     await tap(t, menu('Người giúp việc'));
     expect(find.byType(BeeMap), findsNothing);
     await tap(t, find.text('Thu Hiền'));
@@ -130,6 +131,8 @@ void main() {
     await tap(t, menu('Thống kê của tôi'));
     expect(find.text('Lương và thưởng'), findsOneWidget);
     await login('admin');
+    await tap(t, menu('Mã giảm giá'));
+    expect(find.text('Danh sách mã'), findsOneWidget);
     await tap(t, menu('Tổng quan'));
     await tap(t, find.text('Mở danh sách duyệt'));
     expect(find.text('Duyệt hồ sơ người giúp việc'), findsOneWidget);

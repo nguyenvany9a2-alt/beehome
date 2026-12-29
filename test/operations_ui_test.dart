@@ -1,8 +1,14 @@
+import 'dart:async';
+
+import 'package:beehome/features/advisor/advisor.dart';
+import 'package:beehome/features/advisor/advisor_history.dart';
+import 'package:beehome/features/advisor/advisor_page.dart';
 import 'package:beehome/features/operations/map_canvas.dart';
 import 'package:beehome/features/operations/order_progress.dart';
 import 'package:beehome/widgets/advisor_bee.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   test('Ghim gần Thủ Đức giữ tọa độ khi đổi thu phóng', () {
@@ -50,6 +56,7 @@ void main() {
 
   testWidgets('Ong trên mobile di chuyển trong khung và mở được trợ lý',
       (tester) async {
+    SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(390, 780);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -71,5 +78,77 @@ void main() {
     await tester.tap(bee);
     await tester.pumpAndSettle();
     expect(find.text('Trợ lý BeeHome'), findsOneWidget);
+    final box = tester.getSize(find.byType(AdvisorPage));
+    expect(box.height, lessThan(780));
+    expect(box.width, lessThan(390));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 350);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.getBottomRight(find.byType(TextField)).dy, lessThan(430));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Đóng trợ lý'));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(bee), moved);
+  });
+
+  testWidgets(
+      'Đóng khi chờ trả lời, mở lại đúng tài khoản, khôi phục và xóa lịch sử',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final reply = Completer<AdvisorReply>();
+    const question = 'Mình nên chọn gói nào?';
+    const answer = 'Bạn muốn dọn khu nào?';
+
+    Future<void> open(AdvisorHistory history) async {
+      await tester.pumpWidget(MaterialApp(
+          home: Builder(
+              builder: (context) => Scaffold(
+                  body: TextButton(
+                      onPressed: () => showAdvisorChat(context,
+                          history: history,
+                          services: () => [
+                                {'id': 's1', 'name': 'Dọn nhà', 'active': true}
+                              ],
+                          ask: (_, __, ___) => reply.future),
+                      child: const Text('Mở trợ lý'))))));
+      await tester.tap(find.text('Mở trợ lý'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> close() async {
+      await tester.tap(find.byTooltip('Đóng trợ lý'));
+      await tester.pumpAndSettle();
+    }
+
+    final session = AdvisorHistory.forUser('a');
+    await open(session);
+    await tester.enterText(find.byType(TextField), question);
+    await tester.tap(find.byTooltip('Gửi tin nhắn'));
+    await tester.pump();
+    await close();
+    await open(session);
+    expect(find.text(question), findsOneWidget);
+    reply.complete(const AdvisorReply(answer, ['s1']));
+    await tester.pumpAndSettle();
+    expect(find.text(answer), findsOneWidget);
+    await close();
+
+    for (final uid in ['b', null]) {
+      await open(AdvisorHistory.forUser(uid));
+      expect(find.text(answer), findsNothing);
+      await close();
+    }
+    await open(AdvisorHistory.forUser('a'));
+    expect(find.text(answer), findsOneWidget);
+    expect(find.text('Xem dịch vụ'), findsOneWidget);
+    await tester.tap(find.byTooltip('Xóa lịch sử'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xóa'));
+    await tester.pumpAndSettle();
+    await close();
+    await open(AdvisorHistory.forUser('a'));
+    expect(find.text(answer), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

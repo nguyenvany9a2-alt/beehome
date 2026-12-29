@@ -2,14 +2,17 @@ import 'package:flutter/material.dart';
 import '../core/theme.dart';
 import '../data/bee_store.dart';
 import '../features/advisor/advisor_page.dart';
+import '../features/advisor/advisor_history.dart';
 
 class AdvisorBee extends StatefulWidget {
   const AdvisorBee(
       {super.key,
+      this.userId,
       required this.child,
       required this.services,
       required this.onService});
   final Widget child;
+  final String? userId;
   final List<RecordData> Function() services;
   final ValueChanged<RecordData> onService;
   @override
@@ -19,14 +22,26 @@ class AdvisorBee extends StatefulWidget {
 class _BeeState extends State<AdvisorBee> {
   Offset? point;
   bool open = false;
+  late AdvisorHistory history = AdvisorHistory.forUser(widget.userId);
+
+  @override
+  void didUpdateWidget(AdvisorBee oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.userId != oldWidget.userId) {
+      history = AdvisorHistory.forUser(widget.userId);
+    }
+  }
+
   Future<void> chat() async {
     if (open) return;
     open = true;
     try {
-      final id = await Navigator.of(context).push<String>(MaterialPageRoute(
-          builder: (_) =>
-              AdvisorPage(services: () => mounted ? widget.services() : [])));
-      if (!mounted || id == null) return;
+      final current = history;
+      final id = await showAdvisorChat(context,
+          history: current,
+          services: () =>
+              mounted && current == history ? widget.services() : []);
+      if (!mounted || id == null || current != history) return;
       for (final s in widget.services()) {
         if (s['active'] == true && s['id'] == id) {
           widget.onService(s);

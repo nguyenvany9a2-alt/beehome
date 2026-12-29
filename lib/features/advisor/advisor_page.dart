@@ -1,16 +1,48 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../operations/api.dart' as ops;
 
 import '../../core/theme.dart';
 import '../../data/bee_store.dart';
 import 'advisor.dart';
 import 'advisor_gemini.dart';
+import 'advisor_history.dart';
 import 'advisor_quota.dart';
 import 'catalog_answers.dart';
 
 final _gemini = GeminiAdvisor();
 
+Future<String?> showAdvisorChat(
+  BuildContext context, {
+  required List<RecordData> Function() services,
+  required AdvisorHistory history,
+  AskAdvisor? ask,
+}) =>
+    showDialog<String>(
+      context: context,
+      barrierColor: const Color(0x220E231C),
+      builder: (context) => Dialog(
+        alignment: Alignment.bottomRight,
+        insetPadding: const EdgeInsets.fromLTRB(12, 10, 14, 14),
+        backgroundColor: cream,
+        elevation: 14,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          width: 420,
+          height: (MediaQuery.sizeOf(context).height * .76)
+              .clamp(0, 600)
+              .toDouble(),
+          child: AdvisorPage(services: services, history: history, ask: ask),
+        ),
+      ),
+    );
+
 class AdvisorPage extends StatefulWidget {
-  const AdvisorPage({super.key, required this.services, this.ask});
+  const AdvisorPage(
+      {super.key, required this.services, this.ask, this.history});
+  final AdvisorHistory? history;
   final List<RecordData> Function() services;
   final AskAdvisor? ask;
 
@@ -20,34 +52,103 @@ class AdvisorPage extends StatefulWidget {
 
 class _AdvisorPageState extends State<AdvisorPage> {
   final input = TextEditingController();
-  final turns = <AdvisorExchange>[];
-  String? pending;
+  late final conversation = widget.history ?? AdvisorHistory();
+  List<AdvisorExchange> get turns => conversation.turns;
+  String? get pending => conversation.pending;
+  bool get blocked => pending != null || picking || conversation.loading;
   String? error;
   AdvisorQuota? quota;
+  Uint8List? image;
+  bool picking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    conversation.addListener(changed);
+    conversation.load();
+  }
+
+  void changed() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> clearChat() async {
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+              title: const Text('Xóa cuộc trò chuyện?'),
+              content: const Text(
+                  'Toàn bộ tin nhắn với trợ lý trên thiết bị này sẽ bị xóa.'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(c, false),
+                    child: const Text('Giữ lại')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(c, true),
+                    child: const Text('Xóa')),
+              ],
+            ));
+    if (!mounted || confirmed != true || blocked) return;
+    error = null;
+    conversation.clear();
+  }
+
+  Future<void> attach() async {
+    final camera = await showModalBottomSheet<bool>(
+        context: context,
+        showDragHandle: true,
+        builder: (c) => SafeArea(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ListTile(
+                  leading: const Icon(Icons.camera_alt_outlined),
+                  title: const Text('Chụp khu vực cần dọn'),
+                  onTap: () => Navigator.pop(c, true)),
+              ListTile(
+                  leading: const Icon(Icons.photo_outlined),
+                  title: const Text('Chọn ảnh có sẵn'),
+                  onTap: () => Navigator.pop(c, false)),
+            ])));
+    if (camera == null || !mounted) return;
+    setState(() => picking = true);
+    try {
+      final encoded = await ops.photo(camera: camera);
+      if (mounted && encoded != null) {
+        setState(() {
+          image = base64Decode(encoded);
+          error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = ops.message(e));
+    } finally {
+      if (mounted) setState(() => picking = false);
+    }
+  }
 
   @override
   void dispose() {
+    conversation.removeListener(changed);
     input.dispose();
     super.dispose();
   }
 
   Future<void> send() async {
-    final question = input.text.trim();
-    if (question.isEmpty || pending != null) return;
+    final question = image != null && input.text.trim().isEmpty
+        ? 'Khu vực trong ảnh phù hợp với dịch vụ nào?'
+        : input.text.trim();
+    if (question.isEmpty || blocked) return;
     final catalog = advisorCatalog(widget.services());
-    setState(() {
-      pending = question;
-      error = null;
-      input.clear();
-    });
+    final withImage = image != null;
+    error = null;
+    input.clear();
+    conversation.start(question);
     try {
       final reply = await answer(catalog, question);
-      if (!mounted) return;
-      setState(() {
-        turns.add(AdvisorExchange(question, reply));
-        pending = null;
-      });
+      image = null;
+      conversation.add(
+          AdvisorExchange(withImage ? '[Ảnh] $question' : question, reply));
     } catch (e) {
+      conversation.failed();
       if (!mounted) return;
       setState(() {
         quota = e is AdvisorQuota ? e : null;
@@ -56,7 +157,6 @@ class _AdvisorPageState extends State<AdvisorPage> {
           AdvisorIssue issue => issue.message,
           _ => 'Chưa nhận được phản hồi. Bạn có thể gửi lại.',
         };
-        pending = null;
         input.value = TextEditingValue(
             text: question,
             selection: TextSelection.collapsed(offset: question.length));
@@ -69,14 +169,17 @@ class _AdvisorPageState extends State<AdvisorPage> {
       return const AdvisorReply(
           'Hiện chưa có dịch vụ đang mở để đối chiếu. Bạn có thể quay về trang chủ xem danh mục.');
     }
-    final local = catalogAnswer(catalog, turns, question);
+    final local =
+        image == null ? catalogAnswer(catalog, turns, question) : null;
     if (local != null) return local;
     final limit = quota;
     if (limit != null && (limit.retryAt?.isAfter(DateTime.now()) ?? false)) {
       throw limit;
     }
-    final reply = await (widget.ask ?? _gemini.ask)(
-        catalog, List.unmodifiable(turns), question);
+    final history = List<AdvisorExchange>.unmodifiable(turns);
+    final reply = image == null
+        ? await (widget.ask ?? _gemini.ask)(catalog, history, question)
+        : await _gemini.ask(catalog, history, question, image: image);
     quota = null;
     return reply;
   }
@@ -104,7 +207,7 @@ class _AdvisorPageState extends State<AdvisorPage> {
         error =
             'Dịch vụ này vừa ngừng nhận lịch. Bạn có thể chọn dịch vụ khác.';
       } else {
-        turns.add(AdvisorExchange(
+        conversation.add(AdvisorExchange(
             'Xem phạm vi của gói “${service['name']}”', serviceScope(service)));
         error = null;
       }
@@ -188,11 +291,15 @@ class _AdvisorPageState extends State<AdvisorPage> {
             child: Text('Đang đối chiếu với danh mục…',
                 semanticsLabel: 'Trợ lý đang trả lời')),
       ],
+      if (conversation.warning != null)
+        Text(conversation.warning!, style: const TextStyle(color: danger)),
       if (error != null)
         Semantics(
             liveRegion: true,
             child: Text(error!, style: const TextStyle(color: danger))),
-      if (quota != null && pending == null && available.isNotEmpty)
+      if ((quota != null || error != null && image != null) &&
+          pending == null &&
+          available.isNotEmpty)
         Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
@@ -200,58 +307,108 @@ class _AdvisorPageState extends State<AdvisorPage> {
                 icon: const Icon(Icons.list_alt_rounded),
                 label: const Text('Chọn dịch vụ để tra cứu'))),
     ];
-    return Scaffold(
-        backgroundColor: cream,
-        appBar:
-            AppBar(title: const Text('Trợ lý BeeHome'), backgroundColor: cream),
-        body: SafeArea(
-            child: Center(
-                child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 740),
-                    child: Column(children: [
-                      Expanded(
-                          child: ListView(
-                              reverse: true,
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 16, vertical: 14),
-                              children: messages.reversed.toList())),
-                      Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                          child: Column(
+    return Material(
+        color: cream,
+        child: LayoutBuilder(builder: (context, bounds) {
+          final compact = bounds.maxHeight < 340;
+          return Column(children: [
+            Material(
+                color: forest,
+                child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+                    child: Row(children: [
+                      const Icon(Icons.hive_outlined, color: honey, size: 22),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                          child: Text('Trợ lý BeeHome',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white))),
+                      if (turns.isNotEmpty)
+                        IconButton(
+                            tooltip: 'Xóa lịch sử',
+                            onPressed: blocked ? null : clearChat,
+                            icon: const Icon(Icons.delete_outline,
+                                color: Colors.white, size: 20)),
+                      IconButton(
+                          tooltip: 'Đóng trợ lý',
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.close, color: Colors.white)),
+                    ]))),
+            if (conversation.loading) const LinearProgressIndicator(),
+            Expanded(
+                child: ListView(
+                    reverse: true,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
+                    children: messages.reversed.toList())),
+            ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: bounds.maxHeight * .52),
+                child: SingleChildScrollView(
+                    reverse: true,
+                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (picking) const LinearProgressIndicator(),
+                          if (image != null)
+                            Row(children: [
+                              ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Image.memory(image!,
+                                      width: 56,
+                                      height: 56,
+                                      fit: BoxFit.cover)),
+                              const SizedBox(width: 10),
+                              const Expanded(
+                                  child: Text(
+                                      'Khi bạn bấm gửi, Gemini sẽ nhận ảnh để tư vấn. Tránh ảnh có giấy tờ hoặc khuôn mặt.',
+                                      style: TextStyle(fontSize: 12))),
+                              IconButton(
+                                  tooltip: 'Bỏ ảnh',
+                                  onPressed: pending == null
+                                      ? () => setState(() => image = null)
+                                      : null,
+                                  icon: const Icon(Icons.close)),
+                            ])
+                          else if (!compact)
+                            const Padding(
+                                padding: EdgeInsets.only(bottom: 6),
+                                child: Text(
+                                    'BeeHome tra cứu dịch vụ và dùng Gemini khi cần. Lịch sử lưu trên thiết bị này.',
+                                    style:
+                                        TextStyle(fontSize: 12, color: muted))),
+                          Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Padding(
-                                    padding: EdgeInsets.only(bottom: 6),
-                                    child: Text(
-                                        'BeeHome tra cứu danh mục và dùng Gemini khi cần tư vấn. Hãy để địa chỉ và số điện thoại cho bước đặt lịch.',
-                                        style: TextStyle(
-                                            fontSize: 12, color: muted))),
-                                Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                          child: TextField(
-                                              controller: input,
-                                              readOnly: pending != null,
-                                              minLines: 1,
-                                              maxLines: 3,
-                                              maxLength: 700,
-                                              textInputAction:
-                                                  TextInputAction.send,
-                                              onSubmitted: (_) => send(),
-                                              decoration: const InputDecoration(
-                                                  hintText:
-                                                      'Mô tả việc bạn cần làm',
-                                                  counterText: ''))),
-                                      const SizedBox(width: 8),
-                                      IconButton.filled(
-                                          onPressed:
-                                              pending == null ? send : null,
-                                          tooltip: 'Gửi tin nhắn',
-                                          icon: const Icon(Icons.send_rounded)),
-                                    ]),
-                              ])),
-                    ])))));
+                                IconButton(
+                                    tooltip: 'Tư vấn bằng ảnh',
+                                    icon: const Icon(
+                                        Icons.add_photo_alternate_outlined),
+                                    onPressed: !blocked ? attach : null),
+                                Expanded(
+                                    child: TextField(
+                                        controller: input,
+                                        readOnly: blocked,
+                                        minLines: 1,
+                                        maxLines: compact ? 1 : 3,
+                                        maxLength: 700,
+                                        textInputAction: TextInputAction.send,
+                                        onSubmitted: (_) => send(),
+                                        decoration: const InputDecoration(
+                                            hintText: 'Mô tả việc bạn cần làm',
+                                            counterText: ''))),
+                                const SizedBox(width: 8),
+                                IconButton.filled(
+                                    onPressed: blocked ? null : send,
+                                    tooltip: 'Gửi tin nhắn',
+                                    icon: const Icon(Icons.send_rounded)),
+                              ]),
+                        ]))),
+          ]);
+        }));
   }
 }

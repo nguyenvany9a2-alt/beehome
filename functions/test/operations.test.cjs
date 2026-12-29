@@ -299,7 +299,18 @@ test('Quy trình sau giữa kỳ trên Firestore Emulator', {
         ])
         await action(worker, id, op);
       n += 45 * 60000;
-      await action(worker, id, 'finish', { proof: image });
+      await action(worker, id, 'beforeProof', {proof: image});
+      await assert.rejects(action(worker, id, 'finish', {revision: 0}), /hạng mục/);
+      await action(worker, id, 'task', {index: 0, done: true, revision: 0});
+      await action(worker, id, 'finish', { proof: image, revision: 1 });
+      assert.equal((await call('cust', 'proof', {id, side: 'before'})).data, image);
+      await assert.rejects(action(worker, id, 'payCash'), /thanh toán/);
+      await assert.rejects(action('other', id, 'inspect', {accept: true, revision: 2}));
+      await action('cust', id, 'inspect', {index: 0, revision: 2, note: 'Lau lại chậu rửa'});
+      await assert.rejects(action(worker, id, 'task', {index: 0, done: true, revision: 0}));
+      await action(worker, id, 'task', {index: 0, done: true, revision: 3});
+      await action(worker, id, 'finish', {revision: 4});
+      await action('cust', id, 'inspect', {accept: true, revision: 5});
       await assert.rejects(call('other', 'proof', { id }), /quyền/);
       assert.equal((await call('cust', 'proof', { id })).data, image);
       await action(worker, id, 'payCash');
@@ -348,10 +359,12 @@ test('Quy trình sau giữa kỳ trên Firestore Emulator', {
           'accept',
           'enroute',
           'arrived',
-          'working',
-          'finish'
+          'working'
         ])
         await action('one', second, op);
+      await action('one', second, 'task', {index: 0, done: true, revision: 0});
+      await action('one', second, 'finish', {revision: 1});
+      await action('cust', second, 'inspect', {accept: true, revision: 2});
       const qr = await call('cust', 'paymentQR', { id: second });
       assert.equal(qr.amount, 200000);
       assert.equal(qr.memo, second);
@@ -399,9 +412,150 @@ test('Quy trình sau giữa kỳ trên Firestore Emulator', {
       assert.ok(!notices.docs.some(d => d.data().userId === u('cust')));
       const stats = await call('admin', 'stats', { period: '2027-01' });
       assert.ok(stats.cash >= 200000 && stats.bank >= 200000);
+      assert.equal(Object.values(stats.revenue).reduce((sum, price) => sum + price, 0), stats.cash + stats.bank);
+    });
+    await t.test('Đặt nhiều buổi một lần, kiểm tra trùng ca và gợi ý theo lịch', async () => {
+      const req = booking({visits: 3, cadence: 'weekly', preferred: u('one'),
+        dates: ['2027-01-05','2027-01-12','2027-01-19'], seriesTotal: 600000});
+      await assert.rejects(call('cust', 'book', {...req, seriesTotal: 200000}));
+      const result = await call('cust', 'book', req);
+      assert.equal(result.ids.length, 3);
+      assert.deepEqual((await call('cust', 'book', req)).ids, result.ids);
+      await assert.rejects(call('cust', 'book', {...req, time: '08:00'}));
+      for (const [i, id] of result.ids.entries()) {
+        const o = await doc('orders/' + id);
+        assert.equal(o.date, req.dates[i]);
+        assert.equal(o.series.index, i + 1);
+        await action('one', id, 'accept');
+      }
+      const criteria = {...req, point};
+      const matches = (await call('cust', 'directory', criteria)).items;
+      assert.ok(matches.every(row => row.id !== u('one')));
+      const match = matches.find(row => row.id === u('two'));
+      assert.ok(match.rank && match.score > 0 && match.score <= 100);
+      assert.ok(!JSON.stringify(match).includes(base.address));
+      await assert.rejects(call('cust', 'book', booking({time: '10:00', preferred: u('one')})));
+      const clash = (await call('cust', 'book', booking({time: '10:00'}))).id;
+      await assert.rejects(action('one', clash, 'accept'));
+      const afternoon = (await call('cust', 'book', booking({time: '14:00'}))).id;
+      await action('one', afternoon, 'accept');
+      await action('one', result.id, 'enroute');
+      await assert.rejects(action('one', afternoon, 'enroute'), /một đơn khác/);
+      second = result.id;
+    });
+    await t.test('Nhắn tin đúng đơn, chống gửi trùng và xử lý phản ánh riêng', async () => {
+      const id = second;
+      const body = {id, text: 'Tôi sẽ đến đúng giờ.', requestKey: randomUUID()};
+      await call('one', 'sendMessage', body);
+      await call('one', 'sendMessage', body);
+      assert.equal((await call('cust', 'messages', {id})).items.length, 1);
+      await assert.rejects(call('two', 'messages', {id}));
+      await assert.rejects(call('admin', 'messages', {id}));
+      await call('cust', 'report', {id, topic: 'Trễ giờ', detail: 'Đến quá giờ hẹn', photo: image, requestKey: randomUUID()});
+      await assert.rejects(call('one', 'readReport', {id, source: 'customer', photo: true}));
+      assert.equal((await call('admin', 'readReport', {id, source: 'customer', photo: true})).data, image);
+      const count = (await call('admin', 'stats')).openCases;
+      assert.ok(count >= 1);
+      const handle = {id, source: 'customer', status: 'reviewing'};
+      await assert.rejects(call('cust', 'handleReport', handle));
+      await call('admin', 'handleReport', handle);
+      await call('admin', 'handleReport', {...handle, status:'resolved', reply:'Đã thống nhất giờ.'});
+      assert.equal((await call('cust', 'readReport', {id})).status, 'resolved');
+      assert.equal((await call('admin', 'stats')).openCases, count - 1);
+    });
+    await t.test('Hai đơn khác nhau trùng giờ chỉ được nhận một lần cho mỗi người', async () => {
+      const createFirst = () => call('cust', 'book', booking({date: '2027-01-06', time: '09:00'}));
+      const first = await createFirst(), next = await createFirst();
+      const results = await Promise.allSettled([first, next].map(o => action('two', o.id, 'accept')));
+      assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+      const rows = await Promise.all([first, next].map(o => doc('orders/' + o.id)));
+      assert.deepEqual(rows.map(o => o.status).sort(), ['accepted', 'pending']);
+    });
+    await t.test('Một giờ từ lúc tạo, giữ ca đã nhận, tự khôi phục lịch hủy khi mất chỉ mục', async () => {
+      const wait = (await call('cust', 'book', booking({time: '16:00'}))).id;
+      const keep = (await call('cust', 'book', booking({date: '2027-01-08', time: '14:00'}))).id;
+      const legacy = u('legacy');
+      await db.doc('orders/' + legacy).set({
+        createdAt: new Date(n).toISOString(), status: 'pending', workerId: null, customerId: u('cust')
+      });
+      await db.doc('offer_expiries/' + wait).delete();
+      await action('two', keep, 'accept');
+      const due = n + 3600000;
+      n = due - 1;
+      await srv.restoreExpiries();
+      assert.equal((await doc('orders/' + legacy)).expiresAtMs, due);
+      assert.equal((await doc('offer_expiries/' + wait)).deadline, due);
+      assert.equal(await srv.sweep(30000), due);
+      assert.equal((await doc('orders/' + wait)).status, 'pending');
+      n = due;
+      await assert.rejects(action('one', wait, 'accept'), /hết hạn/);
+      await assert.rejects(action('one', legacy, 'accept'), /hết hạn/);
+      await srv.sweep();
+      await srv.sweep();
+      assert.equal((await doc('orders/' + wait)).cancelReason, 'expired');
+      assert.equal((await doc('orders/' + legacy)).status, 'cancelled');
+      assert.equal((await doc('orders/' + keep)).status, 'accepted');
+      assert.ok(!await doc('offer_expiries/' + wait));
+      const notices = await db.collection('notifications').where('orderId', '==', wait).get();
+      assert.equal(notices.docs.filter(d => d.data().title === 'Đơn đã tự hủy').length, 1);
+    });
+    await t.test('Quyền tạo mã, hạn theo giờ Việt Nam, giá từng buổi và VietQR sau giảm', async () => {
+      const code = u('tet'), upper = code.toUpperCase();
+      const config = {code, type: 'percent', value: 15, minimum: 200000, until: '2027-01-04'};
+      const query = {code: ' ' + upper + ' ', service, total: 200000, hours: 2};
+      await assert.rejects(call('cust', 'createCoupon', config), /Vai trò/);
+      await assert.rejects(call('one', 'listCoupons'), /Vai trò/);
+      await assert.rejects(call('admin', 'createCoupon', {...config, value: 100}), /99/);
+      await assert.rejects(call('admin', 'createCoupon', {...config, until: '2026-12-31'}), /Hạn/);
+      await call('admin', 'createCoupon', config);
+      await assert.rejects(call('admin', 'createCoupon', {...config, code: upper}), /đã tồn tại/);
+      assert.ok((await call('admin', 'listCoupons')).items.some(item => item.code === upper && !item.expired));
+      assert.deepEqual(await call('cust', 'quoteCoupon', query),
+        {couponCode: upper, subtotal: 200000, discount: 30000, total: 170000});
+      await assert.rejects(call('cust', 'quoteCoupon', {...query, total: 500000}), /Giá đã/);
+      const req = booking({couponCode: code, discount: 30000, payable: 170000, method: 'bank', bank: 'test',
+        visits: 2, cadence: 'weekly', dates: ['2027-01-05', '2027-01-12'], seriesTotal: 340000});
+      await assert.rejects(call('cust', 'book', {...req, discount: 50000, payable: 150000}), /áp dụng lại/);
+      await assert.rejects(call('cust', 'book', {...req, seriesTotal: 400000}), /tổng tiền/);
+      const result = await call('cust', 'book', req);
+      for (const id of result.ids) {
+        const saved = await doc('orders/' + id);
+        assert.equal(saved.couponCode, upper);
+        assert.equal(saved.subtotal, 200000);
+        assert.equal(saved.discount, 30000);
+        assert.equal(saved.total, 170000);
+        assert.equal((await doc('job_offers/' + id)).total, 170000);
+        assert.equal((await call('cust', 'paymentQR', {id})).qr, vietQR(bank, 170000, id));
+      }
+      const pause = {code, active: false};
+      await assert.rejects(call('cust', 'setCouponActive', pause), /Vai trò/);
+      await call('admin', 'setCouponActive', pause);
+      assert.deepEqual(await call('cust', 'book', req), result);
+      await assert.rejects(call('cust', 'book', {...req, requestKey: randomUUID()}), /tạm dừng/);
+      await call('admin', 'setCouponActive', {code, active: true});
+      const fixed = u('fix');
+      await call('admin', 'createCoupon', {...config, code: fixed, type: 'fixed', minimum: 300000, value: 45000});
+      await assert.rejects(call('cust', 'quoteCoupon', {...query, code: fixed}), /mỗi buổi từ/);
+      const bill = await call('cust', 'quoteCoupon', {...query, code: fixed, hours: 3, total: 300000});
+      assert.equal(bill.total, 255000);
+      n = Date.parse('2027-01-04T23:59:59.999+07:00');
+      assert.equal((await call('cust', 'quoteCoupon', query)).discount, 30000);
+      n++;
+      await assert.rejects(call('cust', 'quoteCoupon', query), /hết hạn/);
+      await assert.rejects(call('cust', 'book', {...req, requestKey: randomUUID()}), /hết hạn/);
     });
   } finally {
     await db.terminate();
     await deleteApp(app);
   }
+});
+
+test('Ngày cuối tháng, giờ tiếp giáp và phạm vi của đơn', () => {
+  const {seriesDates, overlaps, scopeOf} = require('../operations/planning.cjs');
+  assert.deepEqual(seriesDates({date:'2028-01-31', visits:3, cadence:'monthly'}),
+    ['2028-01-31','2028-02-29','2028-03-31']);
+  const jobs = [{date:'2027-01-05', time:'08:00', duration:2, status:'accepted'}];
+  assert.ok(overlaps(jobs, '2027-01-05', '09:59', 2));
+  assert.ok(!overlaps(jobs, '2027-01-05', '10:00', 2));
+  assert.deepEqual(scopeOf({includes:['A', ' A ', 'B']}), ['A','B']);
 });

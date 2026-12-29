@@ -2,15 +2,18 @@ import '../widgets/advisor_bee.dart';
 import 'operations/api.dart' as ops;
 import 'operations/application.dart';
 import 'operations/management.dart';
+import 'operations/coupon_manager.dart';
 import 'operations/maps.dart';
 import 'reviews/customer_reviews.dart';
 import '../widgets/bee_footer.dart';
 import 'operations/order_progress.dart';
+import 'operations/work_calendar.dart';
 import 'package:flutter/material.dart';
 import 'booking/order_buttons.dart';
 import '../data/order_actions.dart';
 import '../data/safe_writes.dart';
 import '../widgets/bee_header.dart';
+import '../widgets/service_photo.dart';
 import 'home/home_page.dart';
 import 'account/preferences.dart';
 import 'booking/booking_flow.dart';
@@ -70,11 +73,17 @@ class _BeeShellState extends State<BeeShell> {
     FocusManager.instance.primaryFocus?.unfocus();
     searchController.clear();
     setState(() {
+      if (p == 'orders') orderFilter = 'Tất cả';
       page = p;
       hovering = false;
       search = '';
       error = null;
     });
+  }
+
+  void openOrder(String id) {
+    go('orders');
+    setState(() => search = searchController.text = id);
   }
 
   void scrollToTop() {
@@ -126,6 +135,7 @@ class _BeeShellState extends State<BeeShell> {
                   'Quản lý dịch vụ',
                   Icons.grid_view_outlined
                 ),
+                ('coupons', 'Mã giảm giá', Icons.local_offer_outlined),
                 ('users', 'Người dùng', Icons.people_outline),
                 (
                   'workers',
@@ -141,6 +151,7 @@ class _BeeShellState extends State<BeeShell> {
                 ? [
                     ('profile', 'Hồ sơ của tôi', Icons.person_outline),
                     ('orders', 'Công việc của tôi', Icons.work_outline),
+                    ('calendar', 'Lịch làm việc', Icons.calendar_month_outlined),
                     ('myStats','Thống kê của tôi',Icons.insights_outlined),
                     (
                       'notifications',
@@ -183,6 +194,7 @@ class _BeeShellState extends State<BeeShell> {
           ? [
               ('profile', 'Hồ sơ', Icons.person_outline),
               ('orders', 'Công việc', Icons.work_outline),
+              ('calendar', 'Lịch làm', Icons.calendar_month_outlined),
               ('more', 'Thêm', Icons.menu)
             ]
           : [
@@ -217,7 +229,7 @@ class _BeeShellState extends State<BeeShell> {
                     for (final n in items)
                       NavigationDestination(icon: Icon(n.$3), label: n.$2)
                   ]),
-        body: AdvisorBee(services: () => s.rows('services'), onService: details, child: Column(children: [
+        body: AdvisorBee(userId: s.uid, services: () => s.rows('services'), onService: details, child: Column(children: [
           BeeHeader(
               home: () => go('home'),
               account: () => go('profile'),
@@ -392,11 +404,16 @@ class _BeeShellState extends State<BeeShell> {
             : s.admin
                 ? OperationsPanel(store: s, view: 'staff', request: widget.request)
                 : WorkerDirectory(request: widget.request),
+        'calendar' => WorkCalendar(
+            jobs: s.rows('orders').where((o) => o['workerId'] == s.uid).toList(),
+            request: s.live ? widget.request : null,
+            onOpen: openOrder),
         'orders' => orders(),
         'reviews' => reviews(),
         'notifications' => notifications(),
         'dashboard' => dashboard(),
         'manage_services' => manageServices(),
+        'coupons' when s.admin => CouponManager(request: widget.request),
         'users' => users(),
         _ => ServiceCatalog(
             records: s.rows('services'),
@@ -518,7 +535,21 @@ class _BeeShellState extends State<BeeShell> {
         ]);
   }
 
-  void booking(RecordData r) {
+  void rebook(RecordData order) {
+    final id = order['serviceId'];
+    final service = id is String && id.isNotEmpty
+        ? s.find('services', id)
+        : s.rows('services')
+            .where((r) => r['active'] == true && r['name'] == order['serviceName'])
+            .singleOrNull;
+    if (service == null || service['active'] != true || service['price'] is! num) {
+      toast('Dịch vụ này hiện đang tạm ngưng. Hãy chọn dịch vụ khác.');
+      return;
+    }
+    booking(service, previous: order);
+  }
+
+  void booking(RecordData r, {RecordData? previous}) {
     final own = s.rows('addresses').where((a) => a['userId'] == s.uid).toList();
     if (own.isEmpty) {
       go('addresses');
@@ -530,6 +561,15 @@ class _BeeShellState extends State<BeeShell> {
       orElse: () => own.first,
     )['id']);
     int hours = (r['duration'] as num).toInt();
+    final oldAddress = own.where((a) {
+      if (previous?['addressId'] != null) return a['id'] == previous?['addressId'];
+      final label = [a['detail'], a['area']].whereType<String>().where((v) => v.isNotEmpty).join(', ');
+      return label == previous?['addressSnapshot'];
+    }).singleOrNull;
+    if (oldAddress != null) aid = oldAddress['id'];
+    if (r['unit'] == 'giờ' && previous?['duration'] is num && hours <= 8) {
+      hours = (previous!['duration'] as num).toInt().clamp(hours, 8);
+    }
     showDialog<void>(
       context: context,
       builder: (c) => StatefulBuilder(
@@ -543,6 +583,10 @@ class _BeeShellState extends State<BeeShell> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(r['name'], style: Theme.of(c).textTheme.titleLarge),
+                if (previous != null) ...[
+                  Text('Đặt lại đơn ${previous['id']} theo giá hiện tại. Chọn ngày và giờ mới ở bước tiếp theo.'),
+                  if (oldAddress == null) const Text('Địa chỉ cũ không còn trong danh sách. Vui lòng kiểm tra địa chỉ mới.'),
+                ],
                 const SizedBox(height: 18),
                 DropdownButtonFormField<String>(
                   initialValue: aid,
@@ -1182,7 +1226,8 @@ class _BeeShellState extends State<BeeShell> {
         .toList();
     final list = own
         .where((o) =>
-            (orderFilter == 'Tất cả' || o['status'] == orderFilter) &&
+            (orderFilter == 'Tất cả' || o['status'] == orderFilter ||
+                orderFilter == 'cases' && (o['caseStates'] as Map? ?? {}).values.any((v) => v != 'resolved')) &&
             folded("${o['id']} ${o['serviceName']}")
                 .contains(folded(search.trim())))
         .toList()
@@ -1220,11 +1265,14 @@ class _BeeShellState extends State<BeeShell> {
           child: Row(children: [
             for (final v in [
               'Tất cả',
+              if (s.admin) 'cases',
               'pending',
               'accepted',
               'enroute',
               'arrived',
               'working',
+              'checking',
+              'rework',
               'awaitingPayment',
               'completed',
               'cancelled'
@@ -1283,10 +1331,19 @@ class _BeeShellState extends State<BeeShell> {
                                 color: statusColor(o['status'])),
                           ]),
                       const SizedBox(height: 10),
-                      Text('${o['serviceName'] ?? 'Dịch vụ'}',
-                          style: Theme.of(context).textTheme.titleLarge),
-                      const SizedBox(height: 10),
-                      Wrap(spacing: 18, runSpacing: 6, children: [
+                      if (o['series'] is Map)
+                        Text("${o['series']['cadence'] == 'weekly' ? 'Hằng tuần' : 'Hằng tháng'} · Buổi ${o['series']['index']}/${o['series']['count']} · ${o['series']['id']}",
+                            style: const TextStyle(color: muted)),
+                      Row(children: [
+                        ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: SizedBox(width: 66, height: 74, child: ServicePhoto(o))),
+                        const SizedBox(width: 14),
+                        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('${o['serviceName'] ?? 'Dịch vụ'}',
+                              style: Theme.of(context).textTheme.titleLarge),
+                          const SizedBox(height: 6),
+                          Wrap(spacing: 18, runSpacing: 6, children: [
                         if (displaySchedule(o).isNotEmpty)
                           Text(displaySchedule(o),
                               style: const TextStyle(color: muted)),
@@ -1294,7 +1351,14 @@ class _BeeShellState extends State<BeeShell> {
                           Text(money(o['total']),
                               style:
                                   const TextStyle(fontWeight: FontWeight.w700)),
+                          ]),
+                        ])),
                       ]),
+                      if (o['discount'] is num && (s.admin || o['customerId'] == s.uid))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text("Mã ${o['couponCode']} · Đã giảm ${money(o['discount'])}",
+                              style: const TextStyle(color: forest, fontWeight: FontWeight.w600))),
                       const SizedBox(height: 14),
                       const Divider(),
                       const SizedBox(height: 8),
@@ -1308,6 +1372,11 @@ class _BeeShellState extends State<BeeShell> {
                                 icon: const Icon(Icons.article_outlined,
                                     size: 17),
                                 label: const Text('Chi tiết')),
+                            if (o['customerId'] == s.uid && o['status'] == 'completed')
+                              OutlinedButton.icon(
+                                  onPressed: () => rebook(o),
+                                  icon: const Icon(Icons.replay_rounded),
+                                  label: const Text('Đặt lại dịch vụ')),
                             if(o['inAppVersion']!=2 && !(s.live && s.role=='worker' && o['status']=='pending')) OrderButtons(store: s, order: o),
                             if (s.live &&
                                 s.admin &&
@@ -1329,7 +1398,7 @@ class _BeeShellState extends State<BeeShell> {
                                   child: const Text('Đánh giá')),
                           ]),
                       if(o['inAppVersion']==2 || (s.live && s.role=='worker' && o['status']=='pending'))
-                        OrderProgress(key:ValueKey('progress-${o['id']}'),store:s,order:o),
+                        OrderProgress(key:ValueKey('progress-${o['id']}'),store:s,order:o,request:widget.request),
                     ]))),
     ]);
   }
@@ -1363,6 +1432,11 @@ class _BeeShellState extends State<BeeShell> {
           InfoLine(Icons.location_on_outlined, 'Địa chỉ lúc đặt',
               '${o['addressSnapshot']}'),
         const Divider(),
+        if (o['discount'] is num && o['subtotal'] is num &&
+            (s.admin || o['customerId'] == s.uid)) ...[
+          InfoLine(Icons.receipt_outlined, 'Trước khi giảm', money(o['subtotal'])),
+          InfoLine(Icons.local_offer_outlined, 'Mã ${o['couponCode']}', '−${money(o['discount'])}'),
+        ],
         if (o['total'] is num)
           InfoLine(Icons.payments_outlined, 'Giá đã chốt', money(o['total'])),
         if (s.find('payments', o['id']) case final payment?)
@@ -1571,7 +1645,13 @@ class _BeeShellState extends State<BeeShell> {
                       success: 'Đã đọc thông báo',
                     );
                     final o = s.find('orders', n['orderId'] ?? '');
-                    if (o != null && mounted) orderDetail(o);
+                    if (o != null && mounted) {
+                      if (o['inAppVersion'] == 2) {
+                        openOrder(o['id']);
+                      } else {
+                        orderDetail(o);
+                      }
+                    }
                   },
                 ),
               ),
@@ -1593,6 +1673,10 @@ class _BeeShellState extends State<BeeShell> {
         store: s, view: 'stats', request: widget.request,
         onStaff: () => go('workers'),
         onOrders: () => go('orders'),
+        onCases: () {
+          go('orders');
+          setState(() => orderFilter = 'cases');
+        },
         onServices: () => go('manage_services'),
       );
     }

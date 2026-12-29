@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'payment_code.dart';
+import 'order_support.dart';
+import 'work_quality.dart';
 import '../../core/theme.dart';
 import '../../data/bee_store.dart';
 import 'api.dart';
@@ -11,6 +14,8 @@ const progressLabels = {
   'enroute': 'Đang di chuyển',
   'arrived': 'Đã đến địa chỉ',
   'working': 'Bắt đầu làm việc',
+  'checking': 'Chờ khách nghiệm thu',
+  'rework': 'Cần làm lại',
   'awaitingPayment': 'Đã xong việc, chờ thanh toán',
   'completed': 'Đã thanh toán, hoàn thành',
   'cancelled': 'Đã hủy'
@@ -21,6 +26,90 @@ const settlementLabels = {
   'settled': 'Quản lý đã nhận tiền',
   'bankVerified': 'Đã đối soát sao kê'
 };
+
+class _PendingOffer extends StatefulWidget {
+  const _PendingOffer({required this.deadline, required this.child});
+  final int? deadline;
+  final Widget child;
+
+  @override
+  State<_PendingOffer> createState() => _PendingOfferState();
+}
+
+class _PendingOfferState extends State<_PendingOffer> {
+  Timer? _timer;
+  int _seconds = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _schedule();
+  }
+
+  @override
+  void didUpdateWidget(_PendingOffer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.deadline != widget.deadline) _schedule();
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    final end = widget.deadline;
+    if (end == null) return;
+    final ms = end - DateTime.now().millisecondsSinceEpoch;
+    _seconds = (ms / 1000).ceil();
+    if (ms > 0) {
+      // Đồng bộ lại sau khi người dùng chuyển tab hoặc tạm dừng ứng dụng.
+      _timer = Timer(Duration(milliseconds: (ms - 1) % 1000 + 1), () {
+        setState(_schedule);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.deadline == null) return widget.child;
+    final expired = _seconds <= 0;
+    final color = _seconds <= 300 ? danger : forest;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+        margin: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+            color: color.withValues(alpha: .07),
+            borderRadius: BorderRadius.circular(12)),
+        child: Row(children: [
+          Icon(Icons.timer_outlined, size: 21, color: color),
+          const SizedBox(width: 10),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(
+                    expired
+                        ? 'Đã hết thời gian nhận việc'
+                        : 'Còn ${two(_seconds ~/ 60)}:${two(_seconds % 60)} để nhận việc',
+                    style:
+                        TextStyle(color: color, fontWeight: FontWeight.w700)),
+                Text(
+                    expired
+                        ? 'Đang chờ máy chủ cập nhật trạng thái đơn.'
+                        : 'Hạn nhận · ${dateLabel(widget.deadline)}',
+                    style: const TextStyle(fontSize: 12, color: muted)),
+              ])),
+        ]),
+      ),
+      if (!expired) widget.child,
+    ]);
+  }
+}
 
 class SlideAction extends StatefulWidget {
   const SlideAction({super.key, required this.label, required this.onConfirm});
@@ -108,7 +197,12 @@ class _SlideState extends State<SlideAction> {
 }
 
 class OrderProgress extends StatefulWidget {
-  const OrderProgress({super.key, required this.store, required this.order});
+  const OrderProgress(
+      {super.key,
+      required this.store,
+      required this.order,
+      this.request = operations});
+  final OperationRequest request;
   final BeeStore store;
   final RecordData order;
   @override
@@ -125,9 +219,9 @@ class _ProgressState extends State<OrderProgress> {
       error = null;
     });
     try {
-      await operations('orderAction',
+      await widget.request('orderAction',
           {'id': widget.order['id'], 'action': action, ...?fields});
-      if (mounted) setState(() => localProof = null);
+      if (mounted && action == 'finish') setState(() => localProof = null);
     } catch (e) {
       if (mounted) setState(() => error = message(e));
     } finally {
@@ -238,7 +332,7 @@ class _ProgressState extends State<OrderProgress> {
 
   Future<void> qr() async {
     try {
-      final q = await operations('paymentQR', {'id': widget.order['id']});
+      final q = await widget.request('paymentQR', {'id': widget.order['id']});
       if (!mounted) return;
       await showDialog<void>(
           context: context,
@@ -277,8 +371,6 @@ class _ProgressState extends State<OrderProgress> {
         padding: const EdgeInsets.only(top: 8),
         child: SlideAction(label: text, onConfirm: busy ? null : fn));
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (st == 'pending' && o['expiresAtMs'] != null)
-        Text('Hạn nhận · ${dateLabel(o['expiresAtMs'])}'),
       if (st == 'cancelled')
         Text(o['cancelReason'] == 'expired'
             ? 'Tự hủy sau một giờ chưa có người nhận.'
@@ -286,15 +378,22 @@ class _ProgressState extends State<OrderProgress> {
       if (o['decline'] is Map && (customer || s.admin))
         Text(
             'Lời mời đã bị từ chối · ${(o['decline']['reasons'] as List).map((k) => reasonsVN[k]).join(', ')}'),
+      if (o['workerId'] != null)
+        OrderSupport(order: o, store: s, request: widget.request),
       if (event.isNotEmpty)
         ExpansionTile(
             tilePadding: EdgeInsets.zero,
-            initiallyExpanded:
-                st != 'completed' && st != 'pending' && st != 'cancelled',
+            key: ValueKey('progress-steps-$st'),
+            initiallyExpanded: ['accepted', 'enroute', 'arrived'].contains(st),
             title: const Text('Hành trình đơn'),
             children: [
-              for (final e in progressLabels.entries
-                  .where((e) => e.key != 'cancelled' || st == 'cancelled'))
+              for (final e in progressLabels.entries.where((e) {
+                if (st == 'cancelled') return event.containsKey(e.key);
+                if (e.key == 'cancelled') return false;
+                if (e.key == 'checking') return o['tasks'] != null;
+                if (e.key == 'rework') return event.containsKey(e.key);
+                return true;
+              }))
                 ListTile(
                     dense: true,
                     leading: Icon(
@@ -303,47 +402,70 @@ class _ProgressState extends State<OrderProgress> {
                             : Icons.radio_button_unchecked,
                         color: event.containsKey(e.key) ? forest : Colors.grey),
                     title: Text(e.value),
-                    trailing: event[e.key] != null
+                    subtitle: event[e.key] != null
                         ? Text(dateLabel(event[e.key]))
                         : null)
             ]),
-      if (o['hasProof'] == true)
-        TextButton.icon(
-            icon: const Icon(Icons.photo_outlined),
-            onPressed: () =>
-                showPrivatePhoto(c, () => operations('proof', {'id': o['id']})),
-            label: const Text('Xem ảnh hoàn thành')),
-      if (worker && st == 'pending') ...[
-        slider('Vuốt để nhận việc', () => act('accept')),
-        if (invited)
-          TextButton(
-              onPressed: busy ? null : decline,
-              child: const Text('Từ chối lời mời'))
-      ],
-      if (customer && st == 'pending')
-        OutlinedButton(
-            onPressed: busy ? null : () => settle('cancel'),
-            child: const Text('Hủy đơn')),
+      if (o['workerId'] != null && (customer || worker && mine || s.admin))
+        WorkQuality(
+            order: o,
+            worker: worker && mine,
+            customer: customer,
+            busy: busy,
+            act: act,
+            request: widget.request),
+      if (st == 'pending')
+        _PendingOffer(
+            deadline: (o['expiresAtMs'] as num?)?.toInt(),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (worker) ...[
+                    slider('Vuốt để nhận việc', () => act('accept')),
+                    if (invited)
+                      TextButton(
+                          onPressed: busy ? null : decline,
+                          child: const Text('Từ chối lời mời')),
+                  ],
+                  if (customer)
+                    OutlinedButton(
+                        onPressed: busy ? null : () => settle('cancel'),
+                        child: const Text('Hủy đơn')),
+                ])),
       if (mine && worker && st == 'accepted')
         slider('Vuốt khi bắt đầu di chuyển', () => act('enroute')),
       if (mine && worker && st == 'enroute')
         slider('Vuốt khi đã đến nơi', () => act('arrived')),
       if (mine && worker && st == 'arrived')
         slider('Vuốt để bắt đầu làm', () => act('working')),
-      if (mine && worker && st == 'working') ...[
+      if (mine && worker && (st == 'working' || st == 'rework')) ...[
         Wrap(children: [
           TextButton.icon(
               onPressed: busy ? null : () => take(true),
               icon: const Icon(Icons.photo_camera),
-              label: const Text('Chụp minh chứng')),
+              label: const Text('Chụp ảnh hoàn thành')),
           TextButton(
               onPressed: busy ? null : () => take(false),
               child: Text(localProof == null
                   ? 'Chọn ảnh có sẵn'
                   : 'Đã đính kèm · đổi ảnh'))
         ]),
-        slider('Vuốt khi hoàn tất công việc',
-            () => act('finish', {if (localProof != null) 'proof': localProof}))
+        if (localProof != null)
+          TextButton(
+              onPressed: busy ? null : () => setState(() => localProof = null),
+              child: const Text('Bỏ ảnh đính kèm')),
+        if (records(o['tasks']).every((task) => task['done'] == true))
+          slider(
+              o['tasks'] == null
+                  ? 'Vuốt khi hoàn tất công việc'
+                  : 'Vuốt để gửi nghiệm thu',
+              () => act('finish', {
+                    if (o['qualityRevision'] != null)
+                      'revision': o['qualityRevision'],
+                    if (localProof != null) 'proof': localProof
+                  }))
+        else
+          const Text('Đánh dấu đủ các hạng mục để gửi khách nghiệm thu.')
       ],
       if (st == 'awaitingPayment') ...[
         Text(

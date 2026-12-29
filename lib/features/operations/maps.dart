@@ -96,6 +96,17 @@ class _DirectoryState extends State<WorkerDirectory> {
               onPressed: refresh,
               icon: const Icon(Icons.refresh_rounded))),
       const SizedBox(height: 14),
+      if (widget.select)
+        const ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          leading: Icon(Icons.auto_awesome_outlined),
+          title: Text('Cách chọn 3 gợi ý phù hợp'),
+          children: [
+            Text(
+                'BeeHome kiểm tra chuyên môn, phạm vi và lịch trống của tất cả các buổi. Điểm gợi ý tính theo khoảng cách 30%, đánh giá 25%, chuyên môn 20%, tỷ lệ hoàn thành 15% và số đơn đã làm 10%.'),
+            SizedBox(height: 12),
+          ],
+        ),
       if (!map) ...[
         TextField(
             decoration: const InputDecoration(
@@ -131,6 +142,13 @@ class _DirectoryState extends State<WorkerDirectory> {
             }
 
             list.sort((a, b) {
+              if (widget.select && a['score'] != null && b['score'] != null) {
+                final rank =
+                    ((a['rank'] ?? 4) as int).compareTo(b['rank'] ?? 4);
+                if (rank != 0) return rank;
+                final score = (b['score'] as num).compareTo(a['score']);
+                if (score != 0) return score;
+              }
               if (origin != null) {
                 final byDistance = (km(a) ?? double.infinity)
                     .compareTo(km(b) ?? double.infinity);
@@ -260,6 +278,23 @@ class _WorkerCard extends StatelessWidget {
                         const Icon(Icons.chevron_right_rounded, color: muted),
                       ]),
                       const SizedBox(height: 12),
+                      if (worker['rank'] != null)
+                        Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Tag(
+                                'Gợi ý ${worker['rank']}  ·  ${worker['score']}/100',
+                                color: forest)),
+                      if ((worker['ratingCount'] ?? 0) > 0)
+                        Text(
+                            '★ ${(worker['rating'] as num).toStringAsFixed(1)}  ·  ${worker['ratingCount']} đánh giá',
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w600)),
+                      if (worker['score'] != null) ...[
+                        Text(
+                            '${worker['completed']} đơn hoàn thành · ${worker['sameService']} cùng dịch vụ'
+                            "${worker['completion'] == null ? '' : ' · Tỷ lệ hoàn thành ${worker['completion']}%'}"),
+                        const SizedBox(height: 8),
+                      ],
                       Tag(presenceNames[worker['presence']] ?? 'Đang nghỉ',
                           color: worker['presence'] == 'free' ? forest : muted),
                       if (skills.isNotEmpty)

@@ -16,12 +16,13 @@ class OperationsPanel extends StatefulWidget {
       this.request = operations,
       this.onStaff,
       this.onOrders,
+      this.onCases,
       this.onServices});
   final BeeStore store;
   final String view;
   final String? worker;
   final OperationRequest request;
-  final VoidCallback? onStaff, onOrders, onServices;
+  final VoidCallback? onStaff, onOrders, onCases, onServices;
   @override
   State<OperationsPanel> createState() => _OpsState();
 }
@@ -195,6 +196,7 @@ class _OpsState extends State<OperationsPanel> {
                 data: d,
                 onStaff: widget.onStaff,
                 onOrders: widget.onOrders,
+                onCases: widget.onCases,
                 onServices: widget.onServices);
           }),
     ]);
